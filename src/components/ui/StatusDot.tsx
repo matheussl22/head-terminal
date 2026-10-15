@@ -1,6 +1,9 @@
 import { useMemo } from "react";
 
 import {
+  describePaneStatus,
+  formatStatusDetail,
+  formatStatusLine,
   paneStatusTone,
   TONE_LABEL,
   type PaneStatusTone,
@@ -9,8 +12,9 @@ import {
   countTerminalStatuses,
   type TerminalStatusCounts,
 } from "../../core/activity-utils";
-import { collectPaneIds } from "../../core/session-layout";
-import { useSessionStore } from "../../core/session-manager";
+import { paneShortLabel } from "../../core/pane-labels";
+import { collectPaneIds, resolvePaneCwd } from "../../core/session-layout";
+import { useSessionStore, type PaneRuntime } from "../../core/session-manager";
 import { IconCheck } from "./Icons";
 
 interface StatusDotProps {
@@ -66,20 +70,60 @@ export function useTerminalStatusCounts(): TerminalStatusCounts {
   }, [key]);
 }
 
-/** The first terminal in `tone`, in sidebar order, to jump to it. */
-export function findFirstPaneInTone(
-  tone: PaneStatusTone,
-): { sessionId: string; paneId: string } | null {
+export interface PaneInTone {
+  sessionId: string;
+  paneId: string;
+  sessionTitle: string;
+  /** "cc2" when the session has more than one terminal, else null. */
+  paneLabel: string | null;
+  /** "Running for 3m", "Waiting for you: approval (Bash) · 2m". */
+  statusLine: string;
+  /** Where the terminal runs: its own folder, else the session's. */
+  cwd: string;
+  /** The session's project, with projects on; null otherwise. */
+  projectName: string | null;
+}
+
+/** Every terminal in `tone`, in sidebar order — what the toolbar chips offer
+ * to jump to. */
+export function findPanesInTone(tone: PaneStatusTone): PaneInTone[] {
   const state = useSessionStore.getState();
+  const found: PaneInTone[] = [];
+  const projectNames = new Map(state.projects.map((project) => [project.id, project.name]));
   for (const session of state.sessions) {
     if (!state.spawnedSessionIds[session.id]) {
       continue;
     }
-    for (const paneId of collectPaneIds(session.layout)) {
+    const paneIds = collectPaneIds(session.layout);
+    paneIds.forEach((paneId, index) => {
       if (paneStatusTone(state.paneRuntime[paneId]) === tone) {
-        return { sessionId: session.id, paneId };
+        found.push({
+          sessionId: session.id,
+          paneId,
+          sessionTitle: session.title,
+          paneLabel: paneIds.length > 1 ? paneShortLabel(session.agentProfileId, index) : null,
+          statusLine: paneStatusLine(state.paneRuntime[paneId]),
+          cwd: resolvePaneCwd(session, paneId),
+          projectName: state.projectsEnabled
+            ? (projectNames.get(session.projectId ?? "") ?? null)
+            : null,
+        });
       }
-    }
+    });
   }
-  return null;
+  return found;
+}
+
+/** Waiting says why; the other tones say since when. */
+function paneStatusLine(runtime: PaneRuntime | undefined): string {
+  const view = describePaneStatus(runtime);
+  return view.tone === "waiting" ? formatStatusDetail(view) : formatStatusLine(view);
+}
+
+/** The first terminal in `tone`, in sidebar order, to jump to it. */
+export function findFirstPaneInTone(
+  tone: PaneStatusTone,
+): { sessionId: string; paneId: string } | null {
+  const first = findPanesInTone(tone)[0];
+  return first ? { sessionId: first.sessionId, paneId: first.paneId } : null;
 }

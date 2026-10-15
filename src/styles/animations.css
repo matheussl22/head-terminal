@@ -93,6 +93,7 @@
   .session-sidebar__pane-dot--working,
   .terminal-pane-header__context--critical,
   .pane-actions-menu,
+  .agent-toolbar__status-menu,
   .minimized-card,
   .minimized-card::before,
   .minimized-card__dot,
