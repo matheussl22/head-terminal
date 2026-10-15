@@ -7,6 +7,7 @@ import {
   type IpcMainEvent,
   type IpcMainInvokeEvent,
 } from "electron";
+import path from "node:path";
 
 import type {
   AgentCliInstallResult,
@@ -61,6 +62,14 @@ import type {
   RemoteStatus,
 } from "../../src/types/remote";
 import type { RemoteRenderer } from "../services/remote-bridge";
+import type {
+  AppSettingsSnapshot,
+  SettingsSyncConnectInput,
+  SettingsSyncConnectResult,
+  SettingsSyncPreview,
+  SettingsSyncRunResult,
+  SettingsSyncStatus,
+} from "../../src/types/settings-sync";
 import {
   WINDOWS_SHELL_COMMAND,
   WSL_DISTRO,
@@ -211,6 +220,69 @@ export interface IpcServices {
     replyCommand(reply: RemoteCommandReply): void;
     attachRenderer(renderer: RemoteRenderer | null): void;
     watchedPanes(): string[];
+  };
+  settingsSync?: {
+    status(): SettingsSyncStatus;
+    preview(input: SettingsSyncConnectInput): Promise<SettingsSyncPreview>;
+    connect(
+      input: SettingsSyncConnectInput,
+      appSettings: AppSettingsSnapshot | null,
+    ): Promise<SettingsSyncConnectResult>;
+    sync(appSettings: AppSettingsSnapshot | null): Promise<SettingsSyncRunResult>;
+    setIntervalMinutes(minutes: number): Promise<SettingsSyncStatus>;
+    disconnect(): Promise<SettingsSyncStatus>;
+    repoUrlFromFolder(folder: string): Promise<string>;
+    onStatus(listener: (status: SettingsSyncStatus) => void): () => void;
+  };
+}
+
+function asInteger(value: unknown, field: string): number {
+  if (typeof value !== "number" || !Number.isInteger(value)) {
+    throw new IpcError("INVALID_INPUT", `${field} must be an integer`);
+  }
+  return value;
+}
+
+function asSettingsSyncInput(value: unknown): SettingsSyncConnectInput {
+  const input = asRecord(value, "settingsSync");
+  const winner = input.winner;
+  if (winner !== undefined && winner !== "repo" && winner !== "local") {
+    throw new IpcError("INVALID_INPUT", "winner must be repo or local");
+  }
+  return {
+    repoUrl: asString(input.repoUrl, "repoUrl", { maxLength: 2048 }),
+    branch: asString(input.branch, "branch", { maxLength: 100 }),
+    intervalMinutes: asInteger(input.intervalMinutes, "intervalMinutes"),
+    ...(winner ? { winner } : {}),
+  };
+}
+
+/** The renderer's own settings: `head-terminal.*` strings, a bounded few. */
+function asAppSettings(value: unknown): AppSettingsSnapshot | null {
+  if (value === null || value === undefined) {
+    return null;
+  }
+  const record = asRecord(value, "appSettings");
+  if (record.version !== 1) {
+    throw new IpcError("INVALID_INPUT", "appSettings.version must be 1");
+  }
+  const entries = Object.entries(asRecord(record.localStorage, "appSettings.localStorage"));
+  if (entries.length > 200) {
+    throw new IpcError("INVALID_INPUT", "appSettings has too many keys");
+  }
+  const localStorage: Record<string, string> = {};
+  for (const [key, item] of entries) {
+    if (!key.startsWith("head-terminal.") || key.length > 200) {
+      throw new IpcError("INVALID_INPUT", "appSettings keys must be head-terminal.*");
+    }
+    localStorage[key] = asString(item, "appSettings value", { allowEmpty: true, maxLength: 100_000 });
+  }
+  return {
+    version: 1,
+    localStorage,
+    ...(record.language === undefined
+      ? {}
+      : { language: asString(record.language, "appSettings.language", { maxLength: 16 }) }),
   };
 }
 
@@ -669,6 +741,40 @@ export function registerIpc({
     sendWatch: (paneIds) => send(IPC_CHANNELS.remote.watch, paneIds),
   });
 
+  // Settings sync: the renderer hands over its localStorage settings with
+  // each request; main runs git and says whenever the state changes.
+  handle(IPC_CHANNELS.settingsSync.getStatus, () =>
+    services.settingsSync?.status() ?? unsupported("settingsSync.getStatus"),
+  );
+  handle(IPC_CHANNELS.settingsSync.preview, (_event, value) =>
+    services.settingsSync?.preview(asSettingsSyncInput(value)) ??
+      unsupported("settingsSync.preview"),
+  );
+  handle(IPC_CHANNELS.settingsSync.connect, (_event, value, settings) =>
+    services.settingsSync?.connect(asSettingsSyncInput(value), asAppSettings(settings)) ??
+      unsupported("settingsSync.connect"),
+  );
+  handle(IPC_CHANNELS.settingsSync.sync, (_event, settings) =>
+    services.settingsSync?.sync(asAppSettings(settings)) ?? unsupported("settingsSync.sync"),
+  );
+  handle(IPC_CHANNELS.settingsSync.setInterval, (_event, value) =>
+    services.settingsSync?.setIntervalMinutes(asInteger(value, "minutes")) ??
+      unsupported("settingsSync.setInterval"),
+  );
+  handle(IPC_CHANNELS.settingsSync.disconnect, () =>
+    services.settingsSync?.disconnect() ?? unsupported("settingsSync.disconnect"),
+  );
+  handle(IPC_CHANNELS.settingsSync.repoFromFolder, (_event, value) => {
+    const folder = asString(value, "folder", { maxLength: 4096 });
+    if (!path.isAbsolute(folder) || folder.includes("\0")) {
+      throw new IpcError("INVALID_INPUT", "folder must be an absolute path");
+    }
+    return services.settingsSync?.repoUrlFromFolder(folder) ?? unsupported("settingsSync.repoFromFolder");
+  });
+  const unsubscribeSettingsSync = services.settingsSync?.onStatus((status) =>
+    send(IPC_CHANNELS.settingsSync.status, status),
+  );
+
   const onWindowClose = (event: Electron.Event) => {
     if (closeApproved || isQuitting()) return;
     event.preventDefault();
@@ -728,6 +834,7 @@ export function registerIpc({
     if (window.webContents.isDestroyed()) cleanupOwner();
     unsubscribeAgentHooks?.();
     unsubscribeRemoteStatus?.();
+    unsubscribeSettingsSync?.();
     services.remote?.attachRenderer(null);
     registeredHandles.forEach((channel) => ipcMain.removeHandler(channel));
     registeredListeners.forEach(([channel, listener]) =>

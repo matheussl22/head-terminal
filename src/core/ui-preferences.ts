@@ -76,6 +76,22 @@ export function applyMigratedPreferences(values: Record<string, string>): void {
   copyOnSelectCache = null;
 }
 
+/** Settings sync brought these keys from the repo (null: the key went away). */
+export function applySyncedPreferences(values: Record<string, string | null>): void {
+  if (typeof localStorage === "undefined") return;
+  for (const [key, value] of Object.entries(values)) {
+    if (value === null) {
+      localStorage.removeItem(key);
+    } else {
+      localStorage.setItem(key, value);
+    }
+  }
+  paneHeadersCache = null;
+  fontSizeCache = null;
+  copyOnSelectCache = null;
+  optionAsMetaCache = null;
+}
+
 export function loadSidebarCollapsed(): boolean {
   return storageGet(SIDEBAR_COLLAPSED_KEY) === "1";
 }

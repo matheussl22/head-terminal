@@ -7,6 +7,14 @@ import type {
   RemoteStatus,
 } from "../../src/types/remote";
 import type {
+  AppSettingsSnapshot,
+  SettingsSyncConnectInput,
+  SettingsSyncConnectResult,
+  SettingsSyncPreview,
+  SettingsSyncRunResult,
+  SettingsSyncStatus,
+} from "../../src/types/settings-sync";
+import type {
   WorktreeEntry,
   WorktreeInfo,
   WorktreePlan,
@@ -597,5 +605,21 @@ export interface HeadTerminalApi {
     /** A phone's command, answered with `replyCommand`. */
     onCommand(callback: (request: RemoteCommandRequest) => void): Unsubscribe;
     replyCommand(reply: RemoteCommandReply): void;
+  };
+  /** Settings sync with a git repo (see src/types/settings-sync.ts). */
+  settingsSync: {
+    getStatus(): Promise<SettingsSyncStatus>;
+    /** What connecting would send; also checks the repo can be reached. */
+    preview(input: SettingsSyncConnectInput): Promise<SettingsSyncPreview>;
+    connect(
+      input: SettingsSyncConnectInput,
+      appSettings: AppSettingsSnapshot | null,
+    ): Promise<SettingsSyncConnectResult>;
+    sync(appSettings: AppSettingsSnapshot | null): Promise<SettingsSyncRunResult>;
+    setInterval(minutes: number): Promise<SettingsSyncStatus>;
+    disconnect(): Promise<SettingsSyncStatus>;
+    /** The repo a picked folder stands for: a clone's origin, or a bare repo's path. */
+    repoFromFolder(folder: string): Promise<string>;
+    onStatus(callback: (status: SettingsSyncStatus) => void): Unsubscribe;
   };
 }

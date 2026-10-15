@@ -173,7 +173,7 @@ describe("Electron IPC contract", () => {
     const channels = flattenChannels(IPC_CHANNELS);
 
     expect(new Set(channels).size).toBe(channels.length);
-    expect(channels).toHaveLength(82);
+    expect(channels).toHaveLength(90);
     expect(channels.every((channel) => /^[a-z][a-z-]*:[a-z][a-z-]*$/.test(channel))).toBe(true);
   });
 
@@ -195,6 +195,7 @@ describe("Electron IPC contract", () => {
       IPC_CHANNELS.remote.status,
       IPC_CHANNELS.remote.watch,
       IPC_CHANNELS.remote.command,
+      IPC_CHANNELS.settingsSync.status,
     ]);
     const expected = flattenChannels(IPC_CHANNELS).filter(
       (channel) => !mainToRendererOnly.has(channel),

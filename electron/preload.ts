@@ -15,6 +15,7 @@ import type {
   RemoteCommandRequest,
   RemoteStatus,
 } from "../src/types/remote";
+import type { SettingsSyncStatus } from "../src/types/settings-sync";
 
 type Delivery = (payload: unknown) => void;
 
@@ -246,6 +247,18 @@ const api: HeadTerminalApi = {
     onCommand: (callback) =>
       subscribe<RemoteCommandRequest>(IPC_CHANNELS.remote.command, callback),
     replyCommand: (reply) => ipcRenderer.send(IPC_CHANNELS.remote.commandReply, reply),
+  },
+  settingsSync: {
+    getStatus: () => ipcRenderer.invoke(IPC_CHANNELS.settingsSync.getStatus),
+    preview: (input) => ipcRenderer.invoke(IPC_CHANNELS.settingsSync.preview, input),
+    connect: (input, appSettings) =>
+      ipcRenderer.invoke(IPC_CHANNELS.settingsSync.connect, input, appSettings),
+    sync: (appSettings) => ipcRenderer.invoke(IPC_CHANNELS.settingsSync.sync, appSettings),
+    setInterval: (minutes) => ipcRenderer.invoke(IPC_CHANNELS.settingsSync.setInterval, minutes),
+    disconnect: () => ipcRenderer.invoke(IPC_CHANNELS.settingsSync.disconnect),
+    repoFromFolder: (folder) => ipcRenderer.invoke(IPC_CHANNELS.settingsSync.repoFromFolder, folder),
+    onStatus: (callback) =>
+      subscribe<SettingsSyncStatus>(IPC_CHANNELS.settingsSync.status, callback),
   },
 };
 

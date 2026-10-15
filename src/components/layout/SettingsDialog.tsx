@@ -61,10 +61,12 @@ import {
   IconPhone,
   IconPlug,
   IconPlus,
+  IconRefresh,
   IconSliders,
   IconTrash,
 } from "../ui/Icons";
 import { RemoteSettings } from "./RemoteSettings";
+import { SettingsSyncSection } from "./SettingsSyncSection";
 
 interface SettingsDialogProps {
   open: boolean;
@@ -77,7 +79,7 @@ interface McpAgentState {
   loading: boolean;
 }
 
-type SettingsSection = "terminal" | "profiles" | "integrations" | "phone";
+type SettingsSection = "terminal" | "profiles" | "integrations" | "phone" | "sync";
 
 function statusClass(status: string): string {
   if (status.includes("✔")) return "settings-mcp-status--ok";
@@ -435,6 +437,14 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
             >
               <IconPhone size={16} />
               {msg.settings.phone}
+            </button>
+            <button
+              type="button"
+              className={activeSection === "sync" ? "settings-nav__item settings-nav__item--active" : "settings-nav__item"}
+              onClick={() => setActiveSection("sync")}
+            >
+              <IconRefresh size={16} />
+              {msg.settings.sync}
             </button>
           </nav>
 
@@ -892,6 +902,7 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
             )}
 
             {activeSection === "phone" && <RemoteSettings />}
+            {activeSection === "sync" && <SettingsSyncSection />}
           </main>
         </div>
 

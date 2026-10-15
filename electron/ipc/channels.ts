@@ -115,6 +115,17 @@ export const IPC_CHANNELS = {
     command: "remote:command",
     commandReply: "remote:command-reply",
   },
+  settingsSync: {
+    getStatus: "settings-sync:get-status",
+    preview: "settings-sync:preview",
+    connect: "settings-sync:connect",
+    sync: "settings-sync:sync",
+    setInterval: "settings-sync:set-interval",
+    disconnect: "settings-sync:disconnect",
+    repoFromFolder: "settings-sync:repo-from-folder",
+    /** Main → renderer: a sync started or ended, or the connection changed. */
+    status: "settings-sync:status",
+  },
 } as const;
 
 type LeafValues<T> = T extends string

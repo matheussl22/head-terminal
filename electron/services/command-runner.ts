@@ -16,6 +16,8 @@ export interface CommandOptions {
   cwd?: string;
   timeoutMs?: number;
   maxBuffer?: number;
+  /** Set on top of this process's environment, never instead of it. */
+  env?: Record<string, string>;
 }
 
 export interface CommandResult {
@@ -98,6 +100,7 @@ async function execute(
       [...args],
       {
         ...(cwd === undefined ? {} : { cwd }),
+        ...(options.env ? { env: { ...process.env, ...options.env } } : {}),
         encoding: "utf8",
         maxBuffer: options.maxBuffer ?? DEFAULT_MAX_BUFFER,
         timeout: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
