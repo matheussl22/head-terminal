@@ -75,6 +75,17 @@ export function modifiedEnterSequence(
   return null;
 }
 
+/**
+ * The reply to a kitty keyboard protocol query (`CSI ? u`): supported, no
+ * enhancement flags on. xterm ignores the query, and without a reply Claude
+ * Code assumes Ctrl+Enter never reaches it and advertises `ctrl+x ctrl+s` to
+ * send now; answered, it shows `ctrl+enter`, which modifiedEnterSequence
+ * sends as CSI-u. Flags pushed afterwards are left alone — keys keep their
+ * legacy encoding, which Claude Code reads as well. macOS only, like
+ * Ctrl+Enter itself.
+ */
+const KITTY_KEYBOARD_REPLY = "\x1b[?0u";
+
 export interface ConfiguredTerminal {
   terminal: Terminal;
   fitAddon: FitAddon;
@@ -93,6 +104,13 @@ export function createConfiguredTerminal(): ConfiguredTerminal {
   terminal.loadAddon(fitAddon);
   terminal.loadAddon(webLinksAddon);
   terminal.loadAddon(searchAddon);
+
+  if (isMacHost()) {
+    terminal.parser.registerCsiHandler({ prefix: "?", final: "u" }, () => {
+      terminal.input(KITTY_KEYBOARD_REPLY, false);
+      return true;
+    });
+  }
 
   terminal.attachCustomKeyEventHandler((event) => {
     // xterm sends F9 to the shell as a VT escape sequence and stops the
