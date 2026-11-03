@@ -99,6 +99,19 @@ describe("Windows agent profiles", () => {
     expect(scriptOf(buildWindowsAgentProfiles({}).claude.args)).not.toContain("--settings");
   });
 
+  it("starts every claude in bypassPermissions when asked, resume fallback included", () => {
+    const id = "33c584af-842d-4f34-914e-103047398416";
+    const flag = "--permission-mode bypassPermissions";
+    expect(scriptOf(buildWindowsAgentProfiles({ claudeBypassPermissions: true }).claude.args))
+      .toContain(`{ claude ${flag} }`);
+    const resumed = scriptOf(
+      buildWindowsAgentProfiles({ claudeBypassPermissions: true, resumeSessionId: id }).claude.args,
+    );
+    expect(resumed).toContain(`claude --resume ${id} ${flag};`);
+    expect(resumed).toContain(`"resume-failed:$__ht_c"; claude ${flag} }`);
+    expect(scriptOf(buildWindowsAgentProfiles({}).claude.args)).not.toContain("--permission-mode");
+  });
+
   it("quotes a settings path for PowerShell and drops one with control characters", () => {
     const quoted = scriptOf(
       buildWindowsAgentProfiles({ claudeSettingsPath: "C:\\it's $here\\hooks.json" }).claude.args,

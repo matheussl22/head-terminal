@@ -31,6 +31,18 @@ const ptBR = {
   optionAsMeta: "Option como Meta",
   optionAsMetaHint:
     "⌥ vira Meta (⌥P, ⌥T e ⌥O do Claude Code) em vez de digitar ç e símbolos — o macOptionIsMeta do VS Code",
+  claudeBypass: "Claude com permissão total",
+  claudeBypassHint:
+    "Toda sessão do Claude abre em bypassPermissions, sem pedir aprovação para comandos e edições",
+  claudeBypassRestartTitle: "Aplicar às sessões abertas?",
+  claudeBypassRestartMessage: (count: number) =>
+    count === 1
+      ? "1 sessão do Claude está aberta. Reiniciar agora, retomando a mesma conversa?"
+      : `${count} sessões do Claude estão abertas. Reiniciar agora, retomando a mesma conversa?`,
+  claudeBypassRestartDetail:
+    "Uma sessão que estiver trabalhando só reinicia quando terminar o turno.",
+  claudeBypassRestartConfirm: "Reiniciar",
+  claudeBypassRestartCancel: "Só nas novas",
   hibernate: "Hibernar sessões sem uso",
   hibernateHint:
     "Encerra os processos de uma sessão parada há esse tempo para liberar memória; ao abrir, cada agent retoma a mesma conversa",
@@ -143,6 +155,18 @@ const en: typeof ptBR = {
   optionAsMeta: "Option as Meta",
   optionAsMetaHint:
     "⌥ acts as Meta (Claude Code's ⌥P, ⌥T and ⌥O) instead of typing ç and symbols — VS Code's macOptionIsMeta",
+  claudeBypass: "Claude with full permissions",
+  claudeBypassHint:
+    "Every Claude session starts in bypassPermissions, without asking to approve commands and edits",
+  claudeBypassRestartTitle: "Apply to open sessions?",
+  claudeBypassRestartMessage: (count: number) =>
+    count === 1
+      ? "1 Claude session is open. Restart it now, resuming the same conversation?"
+      : `${count} Claude sessions are open. Restart them now, resuming the same conversations?`,
+  claudeBypassRestartDetail:
+    "A session that is working restarts only once its turn ends.",
+  claudeBypassRestartConfirm: "Restart",
+  claudeBypassRestartCancel: "New ones only",
   hibernate: "Hibernate unused sessions",
   hibernateHint:
     "Stops the processes of a session left alone this long to free memory; when opened, each agent resumes the same conversation",

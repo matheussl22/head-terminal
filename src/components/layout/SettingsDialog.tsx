@@ -25,6 +25,7 @@ import {
   hasOpenAiApiKey,
 } from "../../core/openai-credentials";
 import { useSessionStore } from "../../core/session-manager";
+import { applyClaudePermissionModeToOpenPanes } from "../../actions/applyClaudePermissionMode";
 import {
   LOCALE_NAMES,
   locale,
@@ -40,12 +41,14 @@ import { forEachTerminal } from "../../core/terminal-registry";
 import {
   DEFAULT_HIBERNATE_AFTER_MINUTES,
   HIBERNATE_AFTER_OPTIONS,
+  loadClaudeBypassPermissions,
   loadCopyOnSelect,
   loadHibernateAfterMinutes,
   loadFontSize,
   loadOptionAsMeta,
   loadRendererPreference,
   loadThemePreference,
+  saveClaudeBypassPermissions,
   saveCopyOnSelect,
   saveHibernateAfterMinutes,
   saveOptionAsMeta,
@@ -156,6 +159,7 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
   const [renderer, setRenderer] = useState<TerminalRenderer>("auto");
   const [copyOnSelect, setCopyOnSelect] = useState(false);
   const [optionAsMeta, setOptionAsMeta] = useState(false);
+  const [claudeBypass, setClaudeBypass] = useState(false);
   const [hibernateAfter, setHibernateAfter] = useState(DEFAULT_HIBERNATE_AFTER_MINUTES);
   const [claudeAccounts, setClaudeAccounts] = useState<ClaudeAccountProfile[]>([]);
   const [claudeAccountDrafts, setClaudeAccountDrafts] = useState<
@@ -192,6 +196,7 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
     setRenderer(loadRendererPreference());
     setCopyOnSelect(loadCopyOnSelect());
     setOptionAsMeta(loadOptionAsMeta());
+    setClaudeBypass(loadClaudeBypassPermissions());
     setHibernateAfter(loadHibernateAfterMinutes());
     setNewClaudeAccountName("");
     setAddingProfile(false);
@@ -606,6 +611,22 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
                       />
                     </label>
                   )}
+                  <label className="settings-row">
+                    <span>
+                      <strong>{msg.settings.claudeBypass}</strong>
+                      <small>{msg.settings.claudeBypassHint}</small>
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={claudeBypass}
+                      onChange={(event) => {
+                        const enabled = event.target.checked;
+                        setClaudeBypass(enabled);
+                        saveClaudeBypassPermissions(enabled);
+                        void applyClaudePermissionModeToOpenPanes();
+                      }}
+                    />
+                  </label>
                   <label className="settings-row">
                     <span>
                       <strong>{msg.settings.hibernate}</strong>

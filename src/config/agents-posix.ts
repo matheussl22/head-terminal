@@ -3,6 +3,7 @@ import {
   AGENT_FALLBACK_OSC,
   AGENT_PROFILE_LABELS,
   AGENT_RESUME_FALLBACK_OSC,
+  CLAUDE_BYPASS_PERMISSIONS_FLAG,
   CODEX_TITLE_OVERRIDE,
   GGUF_PATH_MAX,
   ORNITH_DEFAULT_GGUF,
@@ -90,12 +91,15 @@ function claudeWithFallbackArgs(
   resumeSessionId?: string,
   claudeConfigDir?: string,
   claudeSettingsPath?: string,
+  bypassPermissions = false,
 ): string[] {
   const id = sanitizeResumeSessionId(resumeSessionId);
   // The status hooks ride on every launch, the fresh one a failed resume
   // falls back to included, or that pane would lose its status.
   const settingsPath = sanitizeClaudeSettingsPath(claudeSettingsPath);
-  const settings = settingsPath ? ` --settings ${shellSingleQuote(settingsPath)}` : "";
+  const settings =
+    (settingsPath ? ` --settings ${shellSingleQuote(settingsPath)}` : "")
+    + (bypassPermissions ? ` ${CLAUDE_BYPASS_PERMISSIONS_FLAG}` : "");
   const command = id
     ? withResumeFallback(`claude --resume ${id}${settings}`, `claude${settings}`)
     : continueConversation
@@ -239,6 +243,7 @@ export function buildPosixAgentProfiles(
         resumeSessionId,
         options.claudeConfigDir,
         options.claudeSettingsPath,
+        options.claudeBypassPermissions,
       ),
     ),
     codex: profile("codex", codexWithFallbackArgs(resumeSessionId)),
