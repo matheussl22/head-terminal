@@ -41,14 +41,12 @@ import { forEachTerminal } from "../../core/terminal-registry";
 import {
   DEFAULT_HIBERNATE_AFTER_MINUTES,
   HIBERNATE_AFTER_OPTIONS,
-  loadClaudeBypassPermissions,
   loadCopyOnSelect,
   loadHibernateAfterMinutes,
   loadFontSize,
   loadOptionAsMeta,
   loadRendererPreference,
   loadThemePreference,
-  saveClaudeBypassPermissions,
   saveCopyOnSelect,
   saveHibernateAfterMinutes,
   saveOptionAsMeta,
@@ -196,7 +194,7 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
     setRenderer(loadRendererPreference());
     setCopyOnSelect(loadCopyOnSelect());
     setOptionAsMeta(loadOptionAsMeta());
-    setClaudeBypass(loadClaudeBypassPermissions());
+    setClaudeBypass(useSessionStore.getState().claudeBypassDefault);
     setHibernateAfter(loadHibernateAfterMinutes());
     setNewClaudeAccountName("");
     setAddingProfile(false);
@@ -622,7 +620,7 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
                       onChange={(event) => {
                         const enabled = event.target.checked;
                         setClaudeBypass(enabled);
-                        saveClaudeBypassPermissions(enabled);
+                        useSessionStore.getState().setClaudeBypassDefault(enabled);
                         void applyClaudePermissionModeToOpenPanes();
                       }}
                     />

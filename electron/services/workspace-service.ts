@@ -32,7 +32,9 @@ function isLayoutNode(value: unknown, depth = 0): boolean {
   if (value.kind === "pane") {
     return isBoundedString(value.paneId, 256)
       && (value.cwd === undefined || isBoundedString(value.cwd, 16_384))
-      && isWorktreeRef(value.worktree);
+      && isWorktreeRef(value.worktree)
+      && (value.claudeBypassPermissions === undefined
+        || typeof value.claudeBypassPermissions === "boolean");
   }
   if (value.kind !== "split") return false;
   return (value.direction === "horizontal" || value.direction === "vertical")

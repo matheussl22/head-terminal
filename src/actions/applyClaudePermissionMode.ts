@@ -1,25 +1,42 @@
 import { confirmInApp } from "../core/confirm-dialog";
 import { logEvent } from "../core/logger";
 import { collectPaneIds } from "../core/session-layout";
-import { useSessionStore } from "../core/session-manager";
+import { resolvePaneClaudeBypass, useSessionStore } from "../core/session-manager";
 import { msg } from "../i18n";
 
+type SessionState = ReturnType<typeof useSessionStore.getState>;
+
 /**
- * Claude panes running right now: spawned, awake, and still on Claude (not
- * on the shell it fell back to). A hibernated session picks the new mode up
- * by itself when it wakes, since the flag is read at spawn.
+ * A Claude pane running right now (spawned, awake, and still on Claude, not
+ * on the shell it fell back to) whose process was started in a mode other
+ * than the one it is set to. A hibernated session picks the mode up by itself
+ * when it wakes, since the flag is read at spawn.
  */
-export function liveClaudePaneIds(): string[] {
+function isOutOfMode(state: SessionState, paneId: string): boolean {
+  const session = state.sessions.find((candidate) =>
+    collectPaneIds(candidate.layout).includes(paneId),
+  );
+  if (
+    !session
+    || session.agentProfileId !== "claude"
+    || !state.spawnedSessionIds[session.id]
+    || state.hibernatedSessions[session.id]
+  ) {
+    return false;
+  }
+  const runtime = state.paneRuntime[paneId];
+  return (
+    runtime?.activity !== "agent_fallback"
+    && runtime?.claudeBypass !== resolvePaneClaudeBypass(state, paneId)
+  );
+}
+
+/** Claude panes whose process runs in a mode other than their own. */
+export function claudePanesOutOfMode(): string[] {
   const state = useSessionStore.getState();
   return state.sessions
-    .filter(
-      (session) =>
-        session.agentProfileId === "claude"
-        && state.spawnedSessionIds[session.id]
-        && !state.hibernatedSessions[session.id],
-    )
     .flatMap((session) => collectPaneIds(session.layout))
-    .filter((paneId) => state.paneRuntime[paneId]?.activity !== "agent_fallback");
+    .filter((paneId) => isOutOfMode(state, paneId));
 }
 
 /** Respawns the pane on the conversation it is on, or fresh if it has none. */
@@ -33,34 +50,59 @@ function respawn(paneId: string): void {
   }
 }
 
-/** A pane in the middle of a turn restarts once the turn is over. */
-function respawnWhenNotWorking(paneId: string): void {
-  if (useSessionStore.getState().paneRuntime[paneId]?.activity !== "working") {
+/** Panes already waiting for their turn to end, so flipping the mode twice
+ * mid-turn doesn't queue two restarts. */
+const waitingForTurnEnd = new Set<string>();
+
+/**
+ * Restarts the pane into the mode it is set to. A pane in the middle of a
+ * turn restarts once the turn is over; by then the mode may have been
+ * flipped back, and then it doesn't restart at all.
+ */
+function respawnIntoMode(paneId: string): void {
+  const state = useSessionStore.getState();
+  if (waitingForTurnEnd.has(paneId) || !isOutOfMode(state, paneId)) {
+    return;
+  }
+  if (state.paneRuntime[paneId]?.activity !== "working") {
     respawn(paneId);
     return;
   }
-  const unsubscribe = useSessionStore.subscribe((state) => {
-    const stillThere = state.sessions.some((session) =>
+  waitingForTurnEnd.add(paneId);
+  const unsubscribe = useSessionStore.subscribe((next) => {
+    const stillThere = next.sessions.some((session) =>
       collectPaneIds(session.layout).includes(paneId),
     );
-    if (!stillThere) {
-      unsubscribe();
+    if (stillThere && next.paneRuntime[paneId]?.activity === "working") {
       return;
     }
-    if (state.paneRuntime[paneId]?.activity !== "working") {
-      unsubscribe();
+    waitingForTurnEnd.delete(paneId);
+    unsubscribe();
+    if (stillThere && isOutOfMode(next, paneId)) {
       respawn(paneId);
     }
   });
 }
 
 /**
+ * The pane header's toggle: flips "permissão total" for this terminal alone
+ * and restarts it on the same conversation so its Claude runs that way.
+ */
+export function togglePaneClaudeBypass(paneId: string): void {
+  const store = useSessionStore.getState();
+  const enabled = !resolvePaneClaudeBypass(store, paneId);
+  store.setPaneClaudeBypass(paneId, enabled);
+  logEvent("info", "claude.pane_permission_mode", { paneId, bypass: enabled });
+  respawnIntoMode(paneId);
+}
+
+/**
  * After the permission-mode setting changes: offer to restart the Claude
- * panes already open so they run in the new mode, each resuming its own
- * conversation.
+ * panes it changed (a pane with its own pick is left alone) so they run in
+ * the new mode, each resuming its own conversation.
  */
 export async function applyClaudePermissionModeToOpenPanes(): Promise<void> {
-  const paneIds = liveClaudePaneIds();
+  const paneIds = claudePanesOutOfMode();
   if (paneIds.length === 0) {
     return;
   }
@@ -76,6 +118,6 @@ export async function applyClaudePermissionModeToOpenPanes(): Promise<void> {
   }
   logEvent("info", "claude.permission_mode_restart", { panes: paneIds.length });
   for (const paneId of paneIds) {
-    respawnWhenNotWorking(paneId);
+    respawnIntoMode(paneId);
   }
 }

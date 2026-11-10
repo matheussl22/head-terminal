@@ -7,6 +7,7 @@ import {
   type ComponentType,
 } from "react";
 
+import { togglePaneClaudeBypass } from "../../actions/applyClaudePermissionMode";
 import { VOICE_SHORTCUT } from "../../config/toolbar";
 import {
   describePaneStatus,
@@ -22,12 +23,12 @@ import {
 } from "../../core/pane-supervisor";
 import {
   CONVERSATION_LABEL_MAX_LENGTH,
+  resolvePaneClaudeBypass,
   useSessionStore,
 } from "../../core/session-manager";
 import { newConversationLabel } from "../../core/conversation-display";
 import {
   collectPaneIds,
-  findPaneNode,
   isLayoutEqualized,
 } from "../../core/session-layout";
 import { paneShortLabel } from "../../core/pane-labels";
@@ -39,7 +40,6 @@ import {
   isVoiceInputSupported,
   toggleVoiceInput,
 } from "../../core/voice-input";
-import { isolatePaneInWorktree } from "../../core/worktree";
 import {
   usePaneConversation,
   type PaneConversation,
@@ -68,6 +68,8 @@ import {
   IconPencil,
   IconRefresh,
   IconRestartContinue,
+  IconShield,
+  IconShieldOff,
   IconSplitHorizontal,
   IconSplitVertical,
 } from "../ui/Icons";
@@ -455,21 +457,18 @@ export function TerminalPaneHeader({
     (state) => state.equalizeSessionLayout,
   );
   const gitContext = useSessionStore((state) => state.paneGitContext[paneId]);
-  // Este terminal já tem uma árvore só dele: ou a pegou sozinho, ou é o único
-  // da sessão e a sessão inteira foi isolada. Dois terminais numa sessão
-  // isolada ainda dividem a mesma árvore, então lá o botão continua valendo.
-  const ownsWorktree = useSessionStore((state) =>
-    state.sessions.some((session) => {
-      const pane = findPaneNode(session.layout, paneId);
-      if (!pane) {
-        return false;
-      }
-      return (
-        Boolean(pane.worktree) ||
-        (Boolean(session.worktree) && collectPaneIds(session.layout).length === 1)
-      );
-    }),
+  // "Permissão total" is a Claude flag. The toggle shows what the pane is set
+  // to; while its running process still has the other mode (it changes only
+  // on restart) the button says so.
+  const isClaudePane = agentProfileId === "claude";
+  const bypass = useSessionStore(
+    (state) => isClaudePane && resolvePaneClaudeBypass(state, paneId),
   );
+  const bypassPending =
+    isClaudePane &&
+    runtime?.claudeBypass !== undefined &&
+    runtime.claudeBypass !== bypass &&
+    runtime.activity !== "agent_fallback";
   const conversation = usePaneConversation({
     paneId,
     cwd,
@@ -480,7 +479,6 @@ export function TerminalPaneHeader({
   // branch's room (a narrow pane has none to spare); a click on the name in a
   // wide pane edits it in place and leaves the rest of the header alone.
   const [renaming, setRenaming] = useState<false | "inline" | "menu">(false);
-  const [isolating, setIsolating] = useState(false);
   const headerRef = useRef<HTMLDivElement>(null);
   const resumeMenuRef = useRef<ResumeSessionMenuHandle>(null);
 
@@ -491,7 +489,6 @@ export function TerminalPaneHeader({
   const shownAgent = runtime?.runningAgent ?? agentProfileId;
   const folderName = basenamePath(cwd, cwd);
   const resumable = isResumableAgent(agentProfileId);
-  const canIsolate = Boolean(gitContext?.repoRoot) && !ownsWorktree;
   const canMaximize = onScreenPaneCount > 1 || isMaximized;
   const canClose = paneCount > 1;
 
@@ -503,10 +500,13 @@ export function TerminalPaneHeader({
     onFocus();
     splitPane(paneId, direction);
   };
-  const isolate = () => {
-    setIsolating(true);
-    void isolatePaneInWorktree(paneId).finally(() => setIsolating(false));
-  };
+  const bypassHint = !bypassPending
+    ? bypass
+      ? msg.terminal.header.bypassOnHint
+      : msg.terminal.header.bypassOffHint
+    : runtime?.activity === "working"
+      ? msg.terminal.header.bypassPendingTurnHint(bypass)
+      : msg.terminal.header.bypassPendingRestartHint(bypass);
 
   const conversationName = conversation.name ?? newConversationLabel();
   /** The name has no room below the narrowest tiers (panes.css); the tooltip
@@ -623,18 +623,6 @@ export function TerminalPaneHeader({
       run: () => equalizeSessionLayout(sessionId),
     });
   }
-  if (canIsolate) {
-    menuActions.push({
-      id: "isolate",
-      label: msg.terminal.menu.isolate,
-      hint: msg.terminal.menu.isolateHint,
-      icon: IconGitBranch,
-      inline: "isolate",
-      group: "layout",
-      disabled: isolating,
-      run: isolate,
-    });
-  }
   if (isVoiceInputSupported()) {
     menuActions.push({
       id: "voice",
@@ -645,6 +633,18 @@ export function TerminalPaneHeader({
       group: "process",
       disabled: () => isVoiceInputBlocked(paneId),
       run: () => void toggleVoiceInput(paneId),
+    });
+  }
+  if (isClaudePane) {
+    menuActions.push({
+      id: "bypass",
+      label: bypass ? msg.terminal.menu.bypassOff : msg.terminal.menu.bypassOn,
+      hint: bypass ? msg.terminal.menu.bypassOffHint : msg.terminal.menu.bypassOnHint,
+      // Same glyph as the header button: what the pane is set to.
+      icon: bypass ? IconShieldOff : IconShield,
+      inline: "bypass",
+      group: "process",
+      run: () => togglePaneClaudeBypass(paneId),
     });
   }
   menuActions.push({
@@ -783,20 +783,26 @@ export function TerminalPaneHeader({
         <span className="terminal-pane-header__mic-slot" data-pane-action="voice">
           <VoiceInputButton paneId={paneId} />
         </span>
-        {canIsolate && (
+        {isClaudePane && (
           <button
             type="button"
-            className="terminal-pane-header__action"
-            data-pane-action="isolate"
-            disabled={isolating}
-            title={msg.terminal.header.isolateHint}
-            aria-label={msg.terminal.header.isolateAria}
+            className={[
+              "terminal-pane-header__action",
+              bypass ? "terminal-pane-header__action--on" : null,
+              bypassPending ? "terminal-pane-header__action--pending" : null,
+            ]
+              .filter(Boolean)
+              .join(" ")}
+            data-pane-action="bypass"
+            title={bypassHint}
+            aria-label={msg.terminal.header.bypassAria(shortLabel)}
+            aria-pressed={bypass}
             onClick={(event) => {
               event.stopPropagation();
-              isolate();
+              togglePaneClaudeBypass(paneId);
             }}
           >
-            <IconGitBranch size={13} />
+            {bypass ? <IconShieldOff size={13} /> : <IconShield size={13} />}
           </button>
         )}
         {canMaximize && (
@@ -926,6 +932,12 @@ export function TerminalPaneHeader({
                     style={{ color: contextColor(contextPercent) }}
                   >
                     {msg.terminal.header.context(contextPercent)}
+                  </span>
+                )}
+                {bypass && (
+                  <span className="pane-actions-menu__context-item pane-actions-menu__context-item--bypass">
+                    <IconShieldOff size={11} />
+                    <span>{msg.terminal.menu.bypassActive}</span>
                   </span>
                 )}
               </div>

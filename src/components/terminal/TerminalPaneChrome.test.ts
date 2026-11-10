@@ -3,7 +3,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 
-import { collectPaneIds } from "../../core/session-layout";
+import { collectPaneIds, findPaneNode } from "../../core/session-layout";
 import {
   createEmptySession,
   createPaneRuntime,
@@ -76,14 +76,14 @@ describe("TerminalPaneHeader", () => {
     }));
   }
 
-  async function render() {
+  async function render(agentProfileId = "claude") {
     await act(async () => {
       root.render(
         createElement(TerminalPaneHeader, {
           paneId,
           sessionId: "s",
           cwd: "C:/repo",
-          agentProfileId: "claude",
+          agentProfileId,
           paneIndex: 0,
           paneCount: 2,
           onScreenPaneCount: 2,
@@ -161,6 +161,69 @@ describe("TerminalPaneHeader", () => {
     expect(button().title).toBe(
       "Agent caiu (código 137) — shell ativo. Nova conversa. Segure Shift para continuar a anterior.",
     );
+  });
+
+  it("has no worktree button: the app isolates terminals by itself", async () => {
+    useSessionStore.setState((state) => ({
+      paneGitContext: {
+        ...state.paneGitContext,
+        [paneId]: { ...state.paneGitContext[paneId], repoRoot: "C:/repo", branch: "main" },
+      },
+    }));
+    await render();
+
+    expect(host.querySelector('[data-pane-action="isolate"]')).toBeNull();
+    await openMenu();
+    expect(host.querySelector(".pane-actions-menu")?.textContent).not.toContain("worktree");
+  });
+
+  describe('"permissão total" shield', () => {
+    function shield() {
+      return host.querySelector<HTMLButtonElement>('[data-pane-action="bypass"]');
+    }
+
+    it("shows what this terminal is set to, its own pick over Settings", async () => {
+      await render();
+      expect(shield()?.getAttribute("aria-pressed")).toBe("false");
+
+      act(() => useSessionStore.getState().setClaudeBypassDefault(true));
+      expect(shield()?.getAttribute("aria-pressed")).toBe("true");
+      expect(shield()?.classList.contains("terminal-pane-header__action--on")).toBe(true);
+
+      act(() => useSessionStore.getState().setPaneClaudeBypass(paneId, false));
+      expect(shield()?.getAttribute("aria-pressed")).toBe("false");
+    });
+
+    it("flags a running Claude still in the other mode until it restarts", async () => {
+      setRuntime({ status: "running", activity: "idle", claudeBypass: false });
+      await render();
+      expect(shield()?.classList.contains("terminal-pane-header__action--pending")).toBe(false);
+
+      act(() => useSessionStore.getState().setPaneClaudeBypass(paneId, true));
+      expect(shield()?.classList.contains("terminal-pane-header__action--pending")).toBe(true);
+      expect(shield()?.title).toContain("vale ao reiniciar");
+
+      act(() => setRuntime({ status: "running", activity: "idle", claudeBypass: true }));
+      expect(shield()?.classList.contains("terminal-pane-header__action--pending")).toBe(false);
+    });
+
+    it("is listed in ⋯ when the header has no room for it", async () => {
+      hiddenSelectors = ['[data-pane-action="bypass"]'];
+      await render();
+      await openMenu();
+
+      await pick("Ligar permissão total");
+
+      expect(
+        findPaneNode(useSessionStore.getState().sessions[0].layout, paneId)
+          ?.claudeBypassPermissions,
+      ).toBe(true);
+    });
+
+    it("is only on Claude terminals", async () => {
+      await render("shell");
+      expect(shield()).toBeNull();
+    });
   });
 
   describe("conversation name with no room in the header (10 columns)", () => {

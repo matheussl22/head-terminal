@@ -11,6 +11,7 @@ import {
   findPaneNode,
   mapPaneNodes,
   resolvePaneCwd,
+  setPaneClaudeBypassInLayout,
   setPaneCwdInLayout,
   setPaneWorktreeInLayout,
   splitPaneInLayout,
@@ -26,9 +27,11 @@ import { gitContextsEqual } from "./git-context-utils";
 import type { MinimizedPane } from "./minimized-panes";
 import { samePath } from "./path-utils";
 import {
+  loadClaudeBypassPermissions,
   loadProjectsEnabled,
   loadProjectsView,
   loadRunEverything,
+  saveClaudeBypassPermissions,
   saveProjectsEnabled,
   saveProjectsView,
   saveRunEverything,
@@ -67,6 +70,10 @@ export interface PaneRuntime {
   /** An agent CLI the user started inside this pane — `claude` typed in a
    * shell — for as long as it runs. Never persisted. */
   runningAgent?: RunningAgent;
+  /** Claude panes: whether this pane's process was started with "permissão
+   * total". The flag is read only at spawn, so this can lag behind what the
+   * pane is set to (see resolvePaneClaudeBypass) until it restarts. */
+  claudeBypass?: boolean;
 }
 
 /** Custom conversation names are keyed by CLI session id, and those ids are
@@ -207,6 +214,9 @@ interface SessionStore {
   voiceRecordingPaneId: string | null;
   voiceTranscribingPaneId: string | null;
   runEverything: boolean;
+  /** Settings → "Claude com permissão total": what a Claude pane starts with
+   * unless it has its own pick (PaneLayoutNode.claudeBypassPermissions). */
+  claudeBypassDefault: boolean;
   spawnedSessionIds: Record<string, boolean>;
   restoredPaneIds: Record<string, boolean>;
   /** CLI session id to resume, set only via `resumePane` (dropdown pick). */
@@ -298,6 +308,13 @@ interface SessionStore {
    * o único que reinicia. Os vizinhos ficam onde estão. */
   adoptPaneWorktree: (paneId: string, worktree: WorktreeRef) => void;
   setRunEverything: (enabled: boolean) => void;
+  setClaudeBypassDefault: (enabled: boolean) => void;
+  /** This terminal's own "permissão total" pick. Picking what Settings
+   * already gives drops the pick, so the pane follows Settings again. Only
+   * saves it: the running process gets it when it restarts. */
+  setPaneClaudeBypass: (paneId: string, enabled: boolean) => void;
+  /** What the pane's process was spawned with (PaneRuntime.claudeBypass). */
+  notePaneClaudeBypass: (paneId: string, enabled: boolean) => void;
   removeSession: (sessionId: string) => void;
   reorderSessions: (fromIndex: number, toIndex: number) => void;
   togglePinSession: (sessionId: string) => void;
@@ -479,6 +496,22 @@ function withoutKey<T>(record: Record<string, T>, key: string): Record<string, T
 
 function sessionHasPane(session: AgentSession, paneId: string): boolean {
   return collectPaneIds(session.layout).includes(paneId);
+}
+
+/** Whether this Claude pane is set to run with "permissão total": its own
+ * pick, else the default from Settings. Read at spawn; what the running
+ * process actually has is PaneRuntime.claudeBypass. */
+export function resolvePaneClaudeBypass(
+  state: Pick<SessionStore, "sessions" | "claudeBypassDefault">,
+  paneId: string,
+): boolean {
+  for (const session of state.sessions) {
+    const pane = findPaneNode(session.layout, paneId);
+    if (pane) {
+      return pane.claudeBypassPermissions ?? state.claudeBypassDefault;
+    }
+  }
+  return state.claudeBypassDefault;
 }
 
 /**
@@ -673,6 +706,7 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
   voiceRecordingPaneId: null,
   voiceTranscribingPaneId: null,
   runEverything: loadRunEverything(),
+  claudeBypassDefault: loadClaudeBypassPermissions(),
   spawnedSessionIds: {},
   restoredPaneIds: {},
   paneResumeSessionIds: {},
@@ -1066,6 +1100,48 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
     saveRunEverything(enabled);
     set({ runEverything: enabled });
   },
+
+  setClaudeBypassDefault: (enabled) => {
+    saveClaudeBypassPermissions(enabled);
+    set({ claudeBypassDefault: enabled });
+  },
+
+  setPaneClaudeBypass: (paneId, enabled) =>
+    set((state) => {
+      const own = enabled === state.claudeBypassDefault ? undefined : enabled;
+      let changed = false;
+      const nextSessions = state.sessions.map((session) => {
+        const pane = findPaneNode(session.layout, paneId);
+        if (!pane || pane.claudeBypassPermissions === own) {
+          return session;
+        }
+        changed = true;
+        return {
+          ...session,
+          layout: setPaneClaudeBypassInLayout(session.layout, paneId, own),
+        };
+      });
+      if (!changed) {
+        return state;
+      }
+      const next = { sessions: nextSessions };
+      persistWorkspaceState({ ...state, ...next }, { immediate: true });
+      return next;
+    }),
+
+  notePaneClaudeBypass: (paneId, enabled) =>
+    set((state) => {
+      const current = state.paneRuntime[paneId] ?? createPaneRuntime();
+      if (current.claudeBypass === enabled) {
+        return state;
+      }
+      return {
+        paneRuntime: {
+          ...state.paneRuntime,
+          [paneId]: { ...current, claudeBypass: enabled },
+        },
+      };
+    }),
 
   removeSession: (sessionId) =>
     set((state) => {

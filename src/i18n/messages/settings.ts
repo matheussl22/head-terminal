@@ -33,7 +33,7 @@ const ptBR = {
     "⌥ vira Meta (⌥P, ⌥T e ⌥O do Claude Code) em vez de digitar ç e símbolos — o macOptionIsMeta do VS Code",
   claudeBypass: "Claude com permissão total",
   claudeBypassHint:
-    "Toda sessão do Claude abre em bypassPermissions, sem pedir aprovação para comandos e edições",
+    "Toda sessão do Claude abre em bypassPermissions, sem pedir aprovação para comandos e edições. Cada terminal pode trocar pelo escudo no cabeçalho",
   claudeBypassRestartTitle: "Aplicar às sessões abertas?",
   claudeBypassRestartMessage: (count: number) =>
     count === 1
@@ -157,7 +157,7 @@ const en: typeof ptBR = {
     "⌥ acts as Meta (Claude Code's ⌥P, ⌥T and ⌥O) instead of typing ç and symbols — VS Code's macOptionIsMeta",
   claudeBypass: "Claude with full permissions",
   claudeBypassHint:
-    "Every Claude session starts in bypassPermissions, without asking to approve commands and edits",
+    "Every Claude session starts in bypassPermissions, without asking to approve commands and edits. Each terminal can switch with the shield in its header",
   claudeBypassRestartTitle: "Apply to open sessions?",
   claudeBypassRestartMessage: (count: number) =>
     count === 1

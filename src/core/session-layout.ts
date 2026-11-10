@@ -149,6 +149,22 @@ export function setPaneWorktreeInLayout(
   );
 }
 
+/** Gives one pane its own "permissão total" pick; `undefined` puts it back on
+ * the default from Settings. */
+export function setPaneClaudeBypassInLayout(
+  layout: LayoutNode,
+  paneId: string,
+  enabled: boolean | undefined,
+): LayoutNode {
+  return mapPaneNodes(layout, (pane) => {
+    if (pane.paneId !== paneId) {
+      return pane;
+    }
+    const { claudeBypassPermissions: _previous, ...rest } = pane;
+    return enabled === undefined ? rest : { ...rest, claudeBypassPermissions: enabled };
+  });
+}
+
 /** As árvores que o app criou para terminais desta sessão. */
 export function collectPaneWorktrees(layout: LayoutNode): WorktreeRef[] {
   if (layout.kind === "pane") {

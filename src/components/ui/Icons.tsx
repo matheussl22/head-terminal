@@ -30,6 +30,8 @@ import {
   RefreshCw,
   RotateCcw,
   Settings2,
+  Shield,
+  ShieldOff,
   SlidersHorizontal,
   SquareSplitHorizontal,
   SquareSplitVertical,
@@ -113,6 +115,16 @@ export function IconCheck({ className, size = 14 }: IconProps) {
 
 export function IconLock({ className, size = 14 }: IconProps) {
   return <LockKeyhole className={className} size={size} aria-hidden />;
+}
+
+/** Claude asks before running commands and editing files. */
+export function IconShield({ className, size = 14 }: IconProps) {
+  return <Shield className={className} size={size} aria-hidden />;
+}
+
+/** Claude with "permissão total" (bypassPermissions): it asks for nothing. */
+export function IconShieldOff({ className, size = 14 }: IconProps) {
+  return <ShieldOff className={className} size={size} aria-hidden />;
 }
 
 export function IconPlug({ className, size = 14 }: IconProps) {

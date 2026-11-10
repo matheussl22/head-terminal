@@ -584,6 +584,15 @@
   background: var(--accent-subtle);
 }
 
+/* "Permissão total" set but not yet in the running Claude (it changes only on
+   restart): the toggle shows the pick with a dashed outline until then. */
+.terminal-pane-header__action--pending,
+.terminal-pane-header:hover .terminal-pane-header__action--pending {
+  opacity: 1;
+  border-style: dashed;
+  border-color: var(--accent-muted);
+}
+
 .terminal-pane-header__close:hover {
   color: var(--status-error);
   background: var(--status-error-subtle);
@@ -621,18 +630,22 @@
    single wide pane side by side each get what fits. Widths are the pane's
    inner width (its box minus the 1px border on each side):
      ≥ 800  everything inline, as it always was; no "⋯"
-     < 800  isolate / split / restart / minimize move to "⋯"
+     < 800  split / restart / minimize move to "⋯", and so does the
+            "permissão total" shield unless it is lit or pending
      < 700  the branch pill leaves (tooltip + menu header)
      < 560  folder and history leave; the status keeps its word only when it
             asks for the user; "ctx 42%" becomes "42%"
      < 380  status is the glyph alone (the frame still tints for waiting)
-     < 300  expand and ctx leave; tighter spacing
+     < 300  expand, ctx and the lit shield leave; tighter spacing
      < 240  close leaves (it is the last item of "⋯")
      < 180  the conversation name leaves
    Down to ~120px the agent chip, the short label, the status glyph and the
    "⋯" always fit. */
 @container pane (width < 800px) {
-  .terminal-pane-header [data-pane-action="isolate"],
+  .terminal-pane-header [data-pane-action="bypass"]:not(
+      .terminal-pane-header__action--on,
+      .terminal-pane-header__action--pending
+    ),
   .terminal-pane-header [data-pane-action="split-v"],
   .terminal-pane-header [data-pane-action="split-h"],
   .terminal-pane-header [data-pane-action="restart"],
@@ -734,6 +747,7 @@
   }
 
   .terminal-pane-header [data-pane-action="maximize"],
+  .terminal-pane-header [data-pane-action="bypass"],
   .terminal-pane-header__context,
   .terminal-pane-header--renaming .terminal-pane-header__agent {
     display: none;
@@ -996,6 +1010,10 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.pane-actions-menu__context-item--bypass {
+  color: var(--accent);
 }
 
 .pane-actions-menu__context-item--ctx {

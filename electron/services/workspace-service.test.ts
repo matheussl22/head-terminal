@@ -104,6 +104,24 @@ describe("workspace-service", () => {
     ).rejects.toThrow("Workspace inválido");
   });
 
+  it("round-trips a terminal's own permission mode and rejects a malformed one", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "ht-workspace-"));
+    cleanup.push(directory);
+    const service = new WorkspaceService({ userDataPath: directory });
+    const withPick = (claudeBypassPermissions: unknown) => ({
+      ...workspace,
+      sessions: [{
+        ...workspace.sessions[0],
+        layout: { kind: "pane", paneId: "pane-1", claudeBypassPermissions },
+      }],
+    }) as PersistedWorkspace;
+
+    await service.save(withPick(true));
+    await expect(service.load()).resolves.toEqual(withPick(true));
+
+    await expect(service.save(withPick("yes"))).rejects.toThrow("Workspace inválido");
+  });
+
   it("round-trips projects and rejects malformed ones", async () => {
     const directory = await mkdtemp(join(tmpdir(), "ht-workspace-"));
     cleanup.push(directory);

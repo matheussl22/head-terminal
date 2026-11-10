@@ -23,9 +23,19 @@ const ptBR = {
       `Conversa: ${name} — clique para renomear (vazio volta ao nome automático)`,
     folderHint: (cwd: string) => `Pasta: ${cwd} — clique para trocar (reinicia só este terminal)`,
     folderAria: (cwd: string) => `Pasta do terminal: ${cwd}`,
-    isolateHint:
-      "Isolar em worktree: branch agent-N em pasta irmã, com os arquivos ignorados copiados. Reinicia só este terminal.",
-    isolateAria: "Isolar este terminal em um worktree",
+    bypassOnHint:
+      "Permissão total: o Claude deste terminal não pede aprovação para comandos e edições. Clique para desligar (reinicia na mesma conversa).",
+    bypassOffHint:
+      "Clique para ligar a permissão total neste terminal: o Claude para de pedir aprovação (reinicia na mesma conversa).",
+    bypassPendingTurnHint: (enabled: boolean): string =>
+      enabled
+        ? "Permissão total liga quando o Claude terminar o turno (reinicia na mesma conversa). Clique para cancelar."
+        : "Permissão total desliga quando o Claude terminar o turno (reinicia na mesma conversa). Clique para cancelar.",
+    bypassPendingRestartHint: (enabled: boolean): string =>
+      enabled
+        ? "Permissão total ligada para este terminal, mas o Claude em execução ainda pede aprovação: vale ao reiniciar. Clique para desfazer."
+        : "Permissão total desligada para este terminal, mas o Claude em execução ainda não pede aprovação: vale ao reiniciar. Clique para desfazer.",
+    bypassAria: (pane: string) => `Permissão total em ${pane}`,
     contextHint: (percent: number) => `Contexto restante do agent: ${percent}%`,
     context: (percent: number) => `ctx ${percent}%`,
     tooltipConversation: (name: string) => `Conversa: ${name}`,
@@ -69,8 +79,11 @@ const ptBR = {
     splitBeside: "Dividir ao lado",
     equalize: "Distribuir terminais igualmente",
     equalizeDisabledHint: "já estão com o mesmo tamanho",
-    isolate: "Isolar em worktree",
-    isolateHint: "branch própria em pasta irmã; reinicia só este terminal",
+    bypassOn: "Ligar permissão total",
+    bypassOnHint: "o Claude para de pedir aprovação; reinicia na mesma conversa",
+    bypassOff: "Desligar permissão total",
+    bypassOffHint: "o Claude volta a pedir aprovação; reinicia na mesma conversa",
+    bypassActive: "permissão total",
     voice: "Gravar prompt por voz",
     restartNewConversation: "Reiniciar com nova conversa",
     restartTerminal: "Reiniciar terminal",
@@ -153,9 +166,19 @@ const en: typeof ptBR = {
       `Conversation: ${name} — click to rename (empty restores the automatic name)`,
     folderHint: (cwd) => `Folder: ${cwd} — click to change (restarts only this terminal)`,
     folderAria: (cwd) => `Terminal folder: ${cwd}`,
-    isolateHint:
-      "Isolate in a worktree: agent-N branch in a sibling folder, with ignored files copied. Restarts only this terminal.",
-    isolateAria: "Isolate this terminal in a worktree",
+    bypassOnHint:
+      "Full permissions: this terminal's Claude doesn't ask to approve commands and edits. Click to turn off (restarts on the same conversation).",
+    bypassOffHint:
+      "Click to turn on full permissions in this terminal: Claude stops asking for approval (restarts on the same conversation).",
+    bypassPendingTurnHint: (enabled) =>
+      enabled
+        ? "Full permissions turn on once Claude finishes its turn (restarts on the same conversation). Click to cancel."
+        : "Full permissions turn off once Claude finishes its turn (restarts on the same conversation). Click to cancel.",
+    bypassPendingRestartHint: (enabled) =>
+      enabled
+        ? "Full permissions are on for this terminal, but the running Claude still asks for approval: takes effect on restart. Click to undo."
+        : "Full permissions are off for this terminal, but the running Claude still doesn't ask for approval: takes effect on restart. Click to undo.",
+    bypassAria: (pane) => `Full permissions in ${pane}`,
     contextHint: (percent) => `Agent context left: ${percent}%`,
     context: (percent) => `ctx ${percent}%`,
     tooltipConversation: (name) => `Conversation: ${name}`,
@@ -198,8 +221,11 @@ const en: typeof ptBR = {
     splitBeside: "Split to the side",
     equalize: "Distribute terminals evenly",
     equalizeDisabledHint: "they're already the same size",
-    isolate: "Isolate in a worktree",
-    isolateHint: "own branch in a sibling folder; restarts only this terminal",
+    bypassOn: "Turn on full permissions",
+    bypassOnHint: "Claude stops asking for approval; restarts on the same conversation",
+    bypassOff: "Turn off full permissions",
+    bypassOffHint: "Claude asks for approval again; restarts on the same conversation",
+    bypassActive: "full permissions",
     voice: "Record a voice prompt",
     restartNewConversation: "Restart with a new conversation",
     restartTerminal: "Restart terminal",

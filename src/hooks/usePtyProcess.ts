@@ -44,8 +44,7 @@ import {
   type IDisposable,
   type PtyBridge,
 } from "../core/pty-bridge";
-import { useSessionStore } from "../core/session-manager";
-import { loadClaudeBypassPermissions } from "../core/ui-preferences";
+import { resolvePaneClaudeBypass, useSessionStore } from "../core/session-manager";
 import { createRafPtyWriter } from "../core/terminal-factory";
 import { SpawnScreenReader } from "../core/terminal-screen";
 import { WorkspaceDetector } from "../core/workspace-detector";
@@ -324,6 +323,11 @@ export function usePtyProcess({
         if (disposed) {
           return;
         }
+        // Read here, not as an effect dependency: flipping it must not
+        // restart the pane by itself (see applyClaudePermissionMode.ts).
+        const claudeBypassPermissions =
+          agentProfileId === "claude"
+          && resolvePaneClaudeBypass(useSessionStore.getState(), paneId);
         const profile = getAgentProfile(agentProfileId, {
           continueConversation,
           resumeSessionId,
@@ -332,8 +336,7 @@ export function usePtyProcess({
           ggufPath,
           claudeConfigDir,
           claudeSettingsPath,
-          claudeBypassPermissions:
-            agentProfileId === "claude" && loadClaudeBypassPermissions(),
+          claudeBypassPermissions,
           wslDistro,
         });
         const startsNewConversation =
@@ -384,6 +387,9 @@ export function usePtyProcess({
         }
         bridge = nextBridge;
         notePanePty(paneId, nextBridge.pty.id);
+        if (agentProfileId === "claude") {
+          useSessionStore.getState().notePaneClaudeBypass(paneId, claudeBypassPermissions);
+        }
 
         if (instance.spawnCount.current > 0) {
           // The previous process's screen stays up until this one paints.

@@ -20,6 +20,9 @@ export interface PaneLayoutNode {
   cwd?: string;
   /** Set when `cwd` is a worktree this app created for this terminal alone. */
   worktree?: WorktreeRef;
+  /** Claude only: this terminal's own pick of "permissão total", over the
+   * default in Settings. Absent: it follows that default. */
+  claudeBypassPermissions?: boolean;
 }
 
 export type LayoutNode =
