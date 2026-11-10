@@ -202,13 +202,27 @@ function httpsUrl(value: unknown): string | null {
   }
 }
 
-/** Where an Artifact call published its page: the result's own field, or
- * the "Published … at <url>" line of its text. */
+/**
+ * Whether an Artifact call puts a page up. The same tool also looks types
+ * up, lists and reads artifacts and uploads their assets, and those answer
+ * with other artifacts' addresses in their text: none of them made a page.
+ */
+function isArtifactPublish(input: unknown): boolean {
+  const args = isRecord(input) ? input : {};
+  return (args.action === undefined || args.action === "publish") && args.asset !== true;
+}
+
+// "Published <file> at <url>", "Created a new Artifact at <url>",
+// "Updated the Artifact at <url>": how a publish's text starts.
+const PUBLISHED_AT = /^(?:Published|Created|Updated)\b[^\n]*?\bat (https:\/\/[^\s"'<>)\]]+)/u;
+
+/** Where an Artifact publish put its page: the result's own field, or the
+ * line its text opens with. Never just any address the text mentions. */
 function artifactLink(toolUseResult: unknown, content: unknown, fallbackTitle: string): RemoteChatLink | null {
   const result = isRecord(toolUseResult) ? toolUseResult : {};
   const url =
     httpsUrl(result.url) ??
-    httpsUrl(/https:\/\/[^\s"'<>)\]]+/u.exec(resultText(content))?.[0]?.replace(/[.,;]+$/u, ""));
+    httpsUrl(PUBLISHED_AT.exec(resultText(content).trimStart())?.[1]?.replace(/[.,;]+$/u, ""));
   if (!url) return null;
   const title = typeof result.title === "string" && result.title.trim() ? result.title : fallbackTitle;
   return { url, title: oneLine(title) || "Artifact" };
@@ -250,6 +264,8 @@ function codexToolDetail(name: string, rawArguments: unknown): string {
 export class ChatTimeline {
   private items: RemoteChatItem[] = [];
   private readonly byId = new Map<string, RemoteChatItem>();
+  /** Artifact calls still in the timeline that publish a page. */
+  private readonly publishes = new Set<string>();
   private dropped = false;
   /** Bumps whenever what a phone would be shown changes. */
   version = 0;
@@ -288,7 +304,10 @@ export class ChatTimeline {
     } else {
       this.items.push(item);
       if (this.items.length > TRIM_AT_ITEMS) {
-        for (const old of this.items.splice(0, this.items.length - MAX_CHAT_ITEMS)) this.byId.delete(old.id);
+        for (const old of this.items.splice(0, this.items.length - MAX_CHAT_ITEMS)) {
+          this.byId.delete(old.id);
+          this.publishes.delete(old.id);
+        }
         this.dropped = true;
       }
     }
@@ -333,6 +352,7 @@ export class ChatTimeline {
         } else if (block.type === "tool_use" && typeof block.name === "string") {
           const id = typeof block.id === "string" && block.id ? block.id : `${base}:${index}`;
           this.putTool(id, block.name, toolDetail(block.name, block.input));
+          if (block.name === "Artifact" && isArtifactPublish(block.input)) this.publishes.add(id);
         }
       });
       return;
@@ -361,7 +381,7 @@ export class ChatTimeline {
     const item = this.tool(block.tool_use_id);
     if (!item) return;
     const next: ToolItem = { ...item, state: block.is_error === true ? "error" : "ok" };
-    if (item.name === "Artifact" && next.state === "ok") {
+    if (this.publishes.has(item.id) && next.state === "ok") {
       const link = artifactLink(toolUseResult, block.content, item.detail);
       if (link) next.link = link;
     }

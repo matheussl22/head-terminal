@@ -39,6 +39,11 @@ class FakeEventSource {
 }
 
 const requests: Array<{ url: string; body: any }> = [];
+const fakeFetch = vi.fn(async (url: string, init?: { body?: string }) => {
+  requests.push({ url, body: init?.body ? JSON.parse(init.body) : undefined });
+  const data = url === "/api/me" ? { device: { id: "d1", name: "Pixel 8" } } : { ok: true };
+  return { ok: true, status: 200, json: async () => data, headers: { get: () => null } };
+});
 const stream = () => FakeEventSource.instances.at(-1)!;
 const flush = async () => {
   for (let index = 0; index < 4; index += 1) await new Promise((resolve) => setTimeout(resolve, 0));
@@ -142,14 +147,7 @@ function screen(lines: string[]): RemoteScreen {
 beforeAll(async () => {
   Object.defineProperty(navigator, "language", { value: "pt-BR", configurable: true });
   vi.stubGlobal("EventSource", FakeEventSource);
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (url: string, init?: { body?: string }) => {
-      requests.push({ url, body: init?.body ? JSON.parse(init.body) : undefined });
-      const data = url === "/api/me" ? { device: { id: "d1", name: "Pixel 8" } } : { ok: true };
-      return { ok: true, status: 200, json: async () => data, headers: { get: () => null } };
-    }),
-  );
+  vi.stubGlobal("fetch", fakeFetch);
   // jsdom lays nothing out: these only have to exist.
   Element.prototype.scrollTo = () => undefined;
   window.scrollTo = () => undefined;
@@ -241,7 +239,9 @@ describe("phone remote page", () => {
     expect(el(".artifact-sub").textContent).toBe("Artefato · claude.ai");
     const open = el<HTMLAnchorElement>(".artifact-actions a");
     expect(open.textContent).toBe("Abrir");
-    expect(open.getAttribute("href")).toBe(ARTIFACT_URL);
+    // Not claude.ai itself, which a phone would hand to the Claude app: a
+    // tab on this origin that moves on to it, and so stays in the browser.
+    expect(open.getAttribute("href")).toBe(`/#/go/${encodeURIComponent(ARTIFACT_URL)}`);
     expect(open.getAttribute("target")).toBe("_blank");
     expect(open.getAttribute("rel")).toBe("noopener noreferrer");
 
@@ -265,6 +265,59 @@ describe("phone remote page", () => {
     expect(el(".acts-title").textContent).toBe("4 ações");
     stream().emit("chat", chat(CONVERSATION));
     expect(all(".artifact")).toHaveLength(1);
+  });
+
+  it("keeps one card per artifact, where it was last published", () => {
+    const again: RemoteChatItem = {
+      id: "t9",
+      kind: "tool",
+      name: "Artifact",
+      detail: "novidades.html",
+      state: "ok",
+      link: { url: ARTIFACT_URL, title: "Novidades v1.3.0" },
+    };
+    stream().emit("chat", chat([...CONVERSATION, { id: "u2", kind: "user", text: "Atualiza o artefato" }, again]));
+    expect(all(".artifact-title").map((title) => title.textContent)).toEqual(["Novidades v1.3.0"]);
+    // The earlier publish is one more tool call of its run.
+    expect(all(".acts-title").map((title) => title.textContent)).toEqual(["4 ações"]);
+    expect(el(".chat-items").lastElementChild!.className).toBe("artifact");
+
+    stream().emit("chat", chat(CONVERSATION));
+    expect(all(".artifact-title").map((title) => title.textContent)).toEqual(["Novidades v1.2.9"]);
+  });
+
+  it("opens a claude.ai link written in a message through the same detour, any other link as it is", () => {
+    const open = vi.fn();
+    vi.stubGlobal("open", open);
+    // jsdom cannot follow a link: the page's own handler has had its say by then.
+    const stop = (event: Event) => event.preventDefault();
+    window.addEventListener("click", stop);
+    stream().emit(
+      "chat",
+      chat([
+        ...CONVERSATION,
+        { id: "a9", kind: "assistant", text: "Publiquei: https://claude.ai/artifact/1wQ1aHyNgEcq e veja https://example.com/doc" },
+      ]),
+    );
+    const [artifact, other] = all(".msg-ai:last-child a");
+    // The address shown, copied on a long press, is still the real one.
+    expect(artifact.getAttribute("href")).toBe("https://claude.ai/artifact/1wQ1aHyNgEcq");
+
+    artifact.click();
+    expect(open).toHaveBeenCalledExactlyOnceWith(
+      `/#/go/${encodeURIComponent("https://claude.ai/artifact/1wQ1aHyNgEcq")}`,
+      "_blank",
+      "noopener",
+    );
+    other.click();
+    el(".artifact-actions a").click();
+    expect(open).toHaveBeenCalledOnce();
+
+    window.removeEventListener("click", stop);
+    vi.unstubAllGlobals();
+    vi.stubGlobal("EventSource", FakeEventSource);
+    vi.stubGlobal("fetch", fakeFetch);
+    stream().emit("chat", chat(CONVERSATION));
   });
 
   it("copies a code block", async () => {

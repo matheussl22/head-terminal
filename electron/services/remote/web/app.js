@@ -24,6 +24,7 @@
   const STRINGS = {
     pt: {
       connecting: "Conectando…",
+      opening: "Abrindo…",
       cantConnect: "Não foi possível falar com o Head Terminal.",
       retry: "Tentar de novo",
       pairTitle: "Conectar este celular",
@@ -145,6 +146,7 @@
     },
     en: {
       connecting: "Connecting…",
+      opening: "Opening…",
       cantConnect: "Could not reach Head Terminal.",
       retry: "Try again",
       pairTitle: "Connect this phone",
@@ -586,6 +588,15 @@
   }
 
   function route() {
+    // A `#/go/…` link that got no tab of its own (an installed web app keeps
+    // its links in its one window): the address it left comes back, and the
+    // move is made from here.
+    const forward = goTarget(location.hash);
+    if (forward) {
+      history.back();
+      setTimeout(() => location.assign(forward), 80);
+      return;
+    }
     if (!state.device) return;
     const match = /^#\/p\/(.+)$/.exec(location.hash);
     let paneId = null;
@@ -1472,9 +1483,17 @@
     const entries = [];
     let group = null;
     let lastUser = -1;
+    // A page published again and again is one card, where it was last
+    // published; the publishes before it are tool calls like any other.
+    const lastPublish = new Map();
+    for (const item of items) {
+      if (item.kind === "tool" && item.link && window.HTMarkdown.safeHref(item.link.url)) {
+        lastPublish.set(item.link.url, item.id);
+      }
+    }
     for (const item of items) {
       if (item.kind === "tool") {
-        if (item.link && window.HTMarkdown.safeHref(item.link.url)) {
+        if (item.link && lastPublish.get(item.link.url) === item.id) {
           group = null;
           entries.push({ key: `a:${item.id}`, type: "artifact", item });
           continue;
@@ -1608,7 +1627,7 @@
         { class: "artifact-actions" },
         h(
           "a",
-          { class: "btn btn-primary btn-sm", href: url, target: "_blank", rel: "noopener noreferrer" },
+          { class: "btn btn-primary btn-sm", href: browserLink(url), target: "_blank", rel: "noopener noreferrer" },
           icon("external"),
           t("openLink"),
         ),
@@ -2402,6 +2421,16 @@
       toast(prefs.submit ? t("enterOn") : t("enterOff"));
     });
 
+    // A claude.ai address written in a message or on the terminal's screen
+    // takes the same detour as an artifact's card (see browserLink).
+    document.addEventListener("click", (event) => {
+      const link = event.target instanceof Element ? event.target.closest("a[href]") : null;
+      const address = link ? link.getAttribute("href") : "";
+      if (!address || !appClaims(address)) return;
+      event.preventDefault();
+      window.open(browserLink(address), "_blank", "noopener");
+    });
+
     window.addEventListener("popstate", route);
     window.addEventListener("hashchange", route);
     window.addEventListener("keydown", (event) => {
@@ -2460,6 +2489,39 @@
     return match ? match[1] : null;
   }
 
+  // A phone hands a tapped link to the app that claims its address, and the
+  // Claude app claims claude.ai — where an artifact's page does not open.
+  // Only a tap does that: an address the page itself moves to stays in the
+  // browser. So such a link is opened as `#/go/<address>` on this very
+  // origin, in a tab that does nothing but move on to it.
+  const GO_HASH = /^#\/go\/(.+)$/;
+
+  function appClaims(address) {
+    try {
+      const url = new URL(address);
+      return url.protocol === "https:" && (url.hostname === "claude.ai" || url.hostname.endsWith(".claude.ai"));
+    } catch (error) {
+      return false;
+    }
+  }
+
+  /** What a link to `address` points at so that it opens in the browser. */
+  function browserLink(address) {
+    return appClaims(address) ? `/#/go/${encodeURIComponent(address)}` : address;
+  }
+
+  /** The address a `#/go/…` hash asks for, when it is one this page moves on to. */
+  function goTarget(hash) {
+    const match = GO_HASH.exec(hash || "");
+    if (!match) return null;
+    try {
+      const address = decodeURIComponent(match[1]);
+      return appClaims(address) ? address : null;
+    } catch (error) {
+      return null;
+    }
+  }
+
   const pendingPin = takePairFromHash();
   let pendingPinUsed = false;
 
@@ -2486,6 +2548,16 @@
     $("boot-text").textContent = t("cantConnect");
     $("boot-retry").hidden = false;
   }
+
+  // A tab opened only to carry the user to a page (see browserLink): no
+  // pairing, no sessions, just the move — made by the page, not by a tap.
+  const forwardTo = goTarget(location.hash);
+  if (forwardTo) {
+    $("boot-text").textContent = t("opening");
+    setTimeout(() => location.replace(forwardTo), 50);
+    return;
+  }
+  if (GO_HASH.test(location.hash || "")) history.replaceState(null, "", location.pathname + location.search);
 
   applyStaticText();
   buildKeys();

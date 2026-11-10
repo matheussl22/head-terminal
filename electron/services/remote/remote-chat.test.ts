@@ -199,6 +199,42 @@ describe("ChatTimeline (Claude Code)", () => {
     expect(unsafe[0]).not.toHaveProperty("link");
   });
 
+  it("links only what a call published, not the artifacts a lookup mentions", () => {
+    const call = (id: string, input: unknown) => ({
+      type: "assistant",
+      uuid: `a-${id}`,
+      message: { content: [{ type: "tool_use", id, name: "Artifact", input }] },
+    });
+    const answer = (id: string, content: string, toolUseResult?: unknown) => ({
+      type: "user",
+      uuid: `u-${id}`,
+      message: { content: [{ type: "tool_result", tool_use_id: id, content }] },
+      ...(toolUseResult === undefined ? {} : { toolUseResult }),
+    });
+    const items = timeline("claude", [
+      // Looking the types up: its text is full of other artifacts' addresses.
+      call("quick", { action: "quickstart", intent: "other" }),
+      answer("quick", "Quickstart. Start from https://claude.ai/artifact/GZLZthZ2sQjn7T16skfdeF or https://claude.ai/artifact/S4skLPbN9WeoFmuiTfaEFy"),
+      call("read", { action: "read", url: "https://claude.ai/artifact/U7o8jDvQpxRCdPgwFMbHqi" }),
+      answer("read", "Published earlier at https://claude.ai/artifact/U7o8jDvQpxRCdPgwFMbHqi", { url: "https://claude.ai/artifact/U7o8jDvQpxRCdPgwFMbHqi" }),
+      call("asset", { url: "https://claude.ai/artifact/U7o8", file_path: "C:\\tmp\\logo.png", asset: true }),
+      answer("asset", "Uploaded", { url: "https://claude.ai/artifact/U7o8/assets/1" }),
+      // The publishes, each worded its own way.
+      call("typed", { action: "publish", type_url: "https://claude.ai/artifact/GZLZ", title: "Reunião 03/11" }),
+      answer("typed", "Created a new Artifact at https://claude.ai/artifact/U7o8jDvQpxRCdPgwFMbHqi (version 1) from the type https://claude.ai/artifact/8jTsAFQMFDb2oA8MsPJ2eL"),
+      call("update", { url: "https://claude.ai/artifact/U7o8jDvQpxRCdPgwFMbHqi", file_path: "C:\\tmp\\data.json" }),
+      answer("update", "Updated the Artifact at https://claude.ai/artifact/U7o8jDvQpxRCdPgwFMbHqi (Version 2, version id 17)"),
+    ]);
+
+    expect(items.map((item) => (item.kind === "tool" ? [item.id, item.link ?? null] : null))).toEqual([
+      ["quick", null],
+      ["read", null],
+      ["asset", null],
+      ["typed", { url: "https://claude.ai/artifact/U7o8jDvQpxRCdPgwFMbHqi", title: "Reunião 03/11" }],
+      ["update", { url: "https://claude.ai/artifact/U7o8jDvQpxRCdPgwFMbHqi", title: "data.json" }],
+    ]);
+  });
+
   it("does not repeat records a resumed conversation wrote again", () => {
     const record = { type: "user", uuid: "u1", message: { content: "oi" } };
     const chat = new ChatTimeline("claude");
