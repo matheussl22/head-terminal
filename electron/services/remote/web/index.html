@@ -16,6 +16,7 @@
   <link rel="icon" href="/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/icon.svg">
   <link rel="stylesheet" href="/app.css">
+  <script src="/markdown.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body>
@@ -73,7 +74,8 @@
       <main class="list" id="session-list"></main>
     </section>
 
-    <!-- One terminal. -->
+    <!-- One pane: its conversation (the agent's transcript, made readable)
+         or its terminal as it is. -->
     <section class="screen screen-terminal" id="screen-terminal" hidden>
       <header class="bar term-bar">
         <button class="icon-btn" id="term-back" type="button" data-t-aria="back"></button>
@@ -81,15 +83,38 @@
           <div class="term-heading-main" id="term-title"></div>
           <div class="term-heading-sub"><span class="term-session" id="term-session"></span><span class="st" id="term-status"></span></div>
         </div>
+        <div class="seg" id="view-switch" role="tablist" hidden>
+          <button class="seg-btn" id="view-chat" type="button" role="tab" data-t-aria="viewChat"></button>
+          <button class="seg-btn" id="view-term" type="button" role="tab" data-t-aria="viewTerm"></button>
+        </div>
         <button class="icon-btn" id="term-menu-btn" type="button" data-t-aria="more" aria-haspopup="menu"></button>
       </header>
       <div class="offline-banner" id="term-offline" hidden><span class="conn-dot"></span><span id="term-offline-text"></span></div>
 
       <div class="term-wrap">
+        <div class="chat" id="chat" tabindex="-1" hidden><div class="chat-items" id="chat-items"></div></div>
         <div class="term" id="term" tabindex="-1" aria-live="off"><div class="term-lines" id="term-lines"></div></div>
         <div class="term-empty" id="term-empty" hidden></div>
         <button class="live-btn" id="live-btn" type="button" hidden></button>
       </div>
+
+      <!-- Conversation view: what the terminal is asking, for as long as it asks. -->
+      <section class="ask" id="ask" hidden>
+        <header class="ask-head">
+          <span class="st" id="ask-status"></span>
+          <button class="ask-open" id="ask-open" type="button" data-t="openTerminal">Ver terminal</button>
+        </header>
+        <div class="term ask-screen" id="ask-screen"></div>
+      </section>
+
+      <!-- Conversation view: the agent is working. -->
+      <div class="busy" id="busy" hidden>
+        <span class="st tone-working" id="busy-status"></span>
+        <button class="busy-stop" id="busy-stop" type="button"></button>
+      </div>
+
+      <!-- A sleeping session whose conversation can still be read. -->
+      <div class="wake-bar" id="wake-bar" hidden></div>
 
       <div class="keys" id="keys" role="toolbar"></div>
 

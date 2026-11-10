@@ -8,6 +8,7 @@ import path from "node:path";
 
 import {
   REMOTE_KEYS,
+  type RemoteChat,
   type RemoteCommand,
   type RemoteCommandResult,
   type RemoteKey,
@@ -22,13 +23,15 @@ import appJs from "./web/app.js?raw";
 import iconSvg from "./web/icon.svg?raw";
 import indexHtml from "./web/index.html?raw";
 import manifest from "./web/manifest.webmanifest?raw";
+import markdownJs from "./web/markdown.js?raw";
 
 /**
  * The phone remote: a small HTTPS server on the LAN that serves a page for
  * the phone's browser and relays between it and the renderer, which owns
  * every session and terminal (see RemoteHost). The phone gets a snapshot of
- * the sessions and, for the one pane it looks at, that pane's screen, both
- * over one Server-Sent Events stream; it answers with small JSON commands.
+ * the sessions and, for the one pane it looks at, that pane's screen and its
+ * conversation (the agent's transcript, when it keeps one), all over one
+ * Server-Sent Events stream; it answers with small JSON commands.
  *
  * HTTPS because the phone only grants the microphone to a secure context;
  * the certificate is self-signed and generated here (self-signed-cert.ts).
@@ -45,6 +48,9 @@ export interface RemoteHost {
   onSnapshot(listener: (snapshot: RemoteSnapshot) => void): () => void;
   getScreen(paneId: string): RemoteScreen | null;
   onScreen(listener: (screen: RemoteScreen) => void): () => void;
+  /** A watched pane's conversation, once its transcript was read. */
+  getChat(paneId: string): RemoteChat | null;
+  onChat(listener: (chat: RemoteChat) => void): () => void;
   /** União dos panes que algum celular está olhando agora; chame sempre que mudar. */
   setWatchedPanes(paneIds: readonly string[]): void;
   runCommand(command: RemoteCommand): Promise<RemoteCommandResult>;
@@ -125,6 +131,7 @@ const STATIC_FILES: Record<string, { body: string; type: string }> = {
   "/": { body: indexHtml, type: "text/html; charset=utf-8" },
   "/index.html": { body: indexHtml, type: "text/html; charset=utf-8" },
   "/app.js": { body: appJs, type: "text/javascript; charset=utf-8" },
+  "/markdown.js": { body: markdownJs, type: "text/javascript; charset=utf-8" },
   "/app.css": { body: appCss, type: "text/css; charset=utf-8" },
   "/manifest.webmanifest": { body: manifest, type: "application/manifest+json; charset=utf-8" },
   "/icon.svg": { body: iconSvg, type: "image/svg+xml; charset=utf-8" },
@@ -320,8 +327,11 @@ interface EventStream {
   blocked: boolean;
   pendingState: string | null;
   pendingScreen: string | null;
+  pendingChat: string | null;
   closed: boolean;
 }
+
+type StreamEventKind = "state" | "screen" | "chat" | "other";
 
 type Handler = (req: IncomingMessage, res: ServerResponse, url: URL) => Promise<void> | void;
 
@@ -734,16 +744,26 @@ export class RemoteServer {
           this.send(stream, "screen", payload);
         }
       }),
+      this.host.onChat((chat) => {
+        let payload: string | null = null;
+        for (const stream of this.streams) {
+          if (stream.paneId !== chat.paneId) continue;
+          payload ??= sseEvent("chat", chat);
+          this.send(stream, "chat", payload);
+        }
+      }),
     );
   }
 
-  private send(stream: EventStream, kind: "state" | "screen" | "other", payload: string): void {
+  private send(stream: EventStream, kind: StreamEventKind, payload: string): void {
     if (stream.closed) return;
     if (stream.blocked) {
-      // Snapshots and screens are whole, never diffs: the newest is all a
-      // slow phone needs once it catches up. Pings are simply skipped.
+      // Snapshots, screens and conversations are whole, never diffs: the
+      // newest is all a slow phone needs once it catches up. Pings are
+      // simply skipped.
       if (kind === "state") stream.pendingState = payload;
       else if (kind === "screen") stream.pendingScreen = payload;
+      else if (kind === "chat") stream.pendingChat = payload;
       return;
     }
     if (!stream.res.write(payload)) {
@@ -752,9 +772,12 @@ export class RemoteServer {
         stream.blocked = false;
         const state = stream.pendingState;
         const screen = stream.pendingScreen;
+        const chat = stream.pendingChat;
         stream.pendingState = null;
         stream.pendingScreen = null;
+        stream.pendingChat = null;
         if (state) this.send(stream, "state", state);
+        if (chat) this.send(stream, "chat", chat);
         if (screen) this.send(stream, "screen", screen);
       });
     }
@@ -993,6 +1016,7 @@ export class RemoteServer {
       blocked: false,
       pendingState: null,
       pendingScreen: null,
+      pendingChat: null,
       closed: false,
     };
     this.streams.add(stream);
@@ -1004,6 +1028,8 @@ export class RemoteServer {
     const snapshot = this.host.getSnapshot();
     if (snapshot) this.send(stream, "state", sseEvent("state", snapshot));
     if (pane) {
+      const chat = this.host.getChat(pane);
+      if (chat) this.send(stream, "chat", sseEvent("chat", chat));
       const screen = this.host.getScreen(pane);
       if (screen) this.send(stream, "screen", sseEvent("screen", screen));
     }

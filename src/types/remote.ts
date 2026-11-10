@@ -27,6 +27,9 @@ export interface RemotePaneSummary {
   activitySince: number;
   /** Remaining context, 0-100, when the agent reports it. */
   contextPercent?: number;
+  /** Its agent keeps a transcript the phone can read as a conversation
+   * (see RemoteChat) instead of the raw terminal. */
+  chat?: boolean;
 }
 
 /**
@@ -77,6 +80,57 @@ export interface RemoteScreen {
   /** Cursor position relative to `lines`, when it is inside them. */
   cursor?: { line: number; col: number };
   theme: { background: string; foreground: string };
+  /** Epoch ms. */
+  at: number;
+}
+
+/**
+ * Where a watched pane's agent keeps its transcript. Renderer → main only:
+ * main reads the file, a phone never sees these paths.
+ */
+export interface RemoteChatSource {
+  agent: "claude" | "codex";
+  /** The CLI's own id of the conversation the pane is on. */
+  sessionId: string;
+  cwd: string;
+  /** Claude only: the pane's profile, whose `projects/` holds the transcript. */
+  claudeConfigDir?: string;
+}
+
+export type RemoteChatToolState = "running" | "ok" | "error";
+
+/** Something a tool call published that is worth opening (an artifact). */
+export interface RemoteChatLink {
+  url: string;
+  title: string;
+}
+
+/** One entry of a conversation, oldest first. Ids are stable across updates. */
+export type RemoteChatItem =
+  | { id: string; kind: "user" | "assistant"; text: string }
+  | {
+      id: string;
+      kind: "tool";
+      /** The tool as the agent calls it ("Bash", "Edit"). */
+      name: string;
+      /** One line saying what the call was about: a command, a file, a query. */
+      detail: string;
+      state: RemoteChatToolState;
+      link?: RemoteChatLink;
+    };
+
+/**
+ * A pane's conversation as the phone reads it: what was said, and each tool
+ * call as one line, read from the agent's own transcript. Whole, never a
+ * diff, like the screen.
+ */
+export interface RemoteChat {
+  paneId: string;
+  /** The CLI's id of the conversation; a new one is another conversation. */
+  conversationId: string;
+  items: RemoteChatItem[];
+  /** Older entries exist but were left out. */
+  truncated: boolean;
   /** Epoch ms. */
   at: number;
 }

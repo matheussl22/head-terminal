@@ -1,7 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { RemoteCommandRequest, RemoteScreen, RemoteSnapshot } from "../../src/types/remote";
-import { RemoteBridge, type RemoteRenderer } from "./remote-bridge";
+import type {
+  RemoteChat,
+  RemoteCommandRequest,
+  RemoteScreen,
+  RemoteSnapshot,
+} from "../../src/types/remote";
+import { RemoteBridge, type RemoteChatReader, type RemoteRenderer } from "./remote-bridge";
 
 function snapshot(paneIds: string[]): RemoteSnapshot {
   return {
@@ -123,6 +128,43 @@ describe("RemoteBridge", () => {
     const second = renderer();
     bridge.attachRenderer(second);
     expect(second.watches).toEqual([["a", "b"]]);
+  });
+
+  it("tells the chat reader which panes are watched and where their transcripts are", () => {
+    const listeners = new Set<(chat: RemoteChat) => void>();
+    const chat: RemoteChat = { paneId: "a", conversationId: "conv-1", items: [], truncated: false, at: 1 };
+    const reader: RemoteChatReader = {
+      setSources: vi.fn(),
+      setWatched: vi.fn(),
+      get: vi.fn((paneId: string) => (paneId === "a" ? chat : null)),
+      onChat: (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    };
+    const bridge = new RemoteBridge(async () => "", undefined, reader);
+
+    bridge.setWatchedPanes(["b", "a"]);
+    expect(reader.setWatched).toHaveBeenLastCalledWith(["a", "b"]);
+    const sources = { a: { agent: "claude" as const, sessionId: "conv-1", cwd: "/repo" } };
+    bridge.publishChatSources(sources);
+    expect(reader.setSources).toHaveBeenLastCalledWith(sources);
+
+    expect(bridge.getChat("a")).toBe(chat);
+    expect(bridge.getChat("b")).toBeNull();
+    const onChat = vi.fn();
+    const off = bridge.onChat(onChat);
+    for (const listener of listeners) listener(chat);
+    expect(onChat).toHaveBeenCalledWith(chat);
+    off();
+    expect(listeners.size).toBe(0);
+  });
+
+  it("has no conversations without a chat reader", () => {
+    const bridge = new RemoteBridge(async () => "");
+    bridge.publishChatSources({ a: { agent: "claude", sessionId: "conv-1", cwd: "/repo" } });
+    expect(bridge.getChat("a")).toBeNull();
+    expect(bridge.onChat(() => undefined)).toBeTypeOf("function");
   });
 
   it("transcribes through the voice service", async () => {

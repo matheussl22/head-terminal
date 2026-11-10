@@ -173,7 +173,7 @@ describe("Electron IPC contract", () => {
     const channels = flattenChannels(IPC_CHANNELS);
 
     expect(new Set(channels).size).toBe(channels.length);
-    expect(channels).toHaveLength(82);
+    expect(channels).toHaveLength(83);
     expect(channels.every((channel) => /^[a-z][a-z-]*:[a-z][a-z-]*$/.test(channel))).toBe(true);
   });
 
@@ -691,6 +691,44 @@ describe("Electron IPC contract", () => {
       [IPC_CHANNELS.live.toggleRequested, undefined],
       [IPC_CHANNELS.live.endRequested, undefined],
     ]);
+  });
+
+  it("hands the remote where transcripts are only when every source is well formed", () => {
+    const harness = fakeWindow();
+    const publishChatSources = vi.fn();
+    registerIpc({
+      window: harness.window,
+      services: {
+        remote: {
+          publishChatSources,
+          onStatus: () => () => undefined,
+          attachRenderer: vi.fn(),
+        } as unknown as NonNullable<IpcServices["remote"]>,
+      },
+    });
+    const source = { agent: "claude", sessionId: "0d4c9a51-7f39-4a8e-9b0e-2d6f1c3e5a77", cwd: "C:\\repo" };
+
+    send(IPC_CHANNELS.remote.publishChatSources, harness.trustedEvent, {
+      "pane-a": { ...source, claudeConfigDir: "C:\\profiles\\work", extra: "dropped" },
+      "pane-b": { ...source, agent: "codex" },
+    });
+    expect(publishChatSources).toHaveBeenCalledExactlyOnceWith({
+      "pane-a": { ...source, claudeConfigDir: "C:\\profiles\\work" },
+      "pane-b": { ...source, agent: "codex" },
+    });
+
+    // The id becomes a file name: one that is a path is dropped, list and all.
+    for (const bad of [
+      { "pane-a": { ...source, sessionId: "..\\..\\secrets" } },
+      { "pane-a": { ...source, agent: "cursor" } },
+      { "pane-a": { agent: "claude", sessionId: source.sessionId } },
+      [source],
+      null,
+    ]) {
+      send(IPC_CHANNELS.remote.publishChatSources, harness.trustedEvent, bad);
+    }
+    send(IPC_CHANNELS.remote.publishChatSources, harness.foreignEvent, { "pane-a": source });
+    expect(publishChatSources).toHaveBeenCalledOnce();
   });
 
   it("rejects requests from another WebContents or subframe", () => {

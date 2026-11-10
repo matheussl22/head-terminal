@@ -1,5 +1,5 @@
 import { X509Certificate } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import type { IncomingMessage } from "node:http";
@@ -10,13 +10,16 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import type {
+  RemoteChat,
   RemoteCommand,
   RemoteCommandResult,
   RemoteScreen,
   RemoteSnapshot,
   RemoteStatus,
 } from "../../../src/types/remote";
+import { RemoteBridge } from "../remote-bridge";
 import { MAX_PIN_FAILURES } from "./remote-auth";
+import { RemoteChatFeed } from "./remote-chat";
 import {
   MAX_AUDIO_BYTES,
   RemoteServer,
@@ -36,6 +39,7 @@ afterEach(async () => {
 class FakeHost implements RemoteHost {
   snapshot: RemoteSnapshot | null = null;
   readonly screens = new Map<string, RemoteScreen>();
+  readonly chats = new Map<string, RemoteChat>();
   readonly watched: string[][] = [];
   readonly commands: RemoteCommand[] = [];
   readonly transcribed: Array<{ bytes: Uint8Array; mimeType: string }> = [];
@@ -43,6 +47,7 @@ class FakeHost implements RemoteHost {
   transcribeResult: string | Error = "olá mundo";
   private readonly snapshotListeners = new Set<(snapshot: RemoteSnapshot) => void>();
   private readonly screenListeners = new Set<(screen: RemoteScreen) => void>();
+  private readonly chatListeners = new Set<(chat: RemoteChat) => void>();
 
   getSnapshot() {
     return this.snapshot;
@@ -57,6 +62,13 @@ class FakeHost implements RemoteHost {
   onScreen(listener: (screen: RemoteScreen) => void) {
     this.screenListeners.add(listener);
     return () => this.screenListeners.delete(listener);
+  }
+  getChat(paneId: string) {
+    return this.chats.get(paneId) ?? null;
+  }
+  onChat(listener: (chat: RemoteChat) => void) {
+    this.chatListeners.add(listener);
+    return () => this.chatListeners.delete(listener);
   }
   setWatchedPanes(paneIds: readonly string[]) {
     this.watched.push([...paneIds]);
@@ -80,8 +92,12 @@ class FakeHost implements RemoteHost {
     this.screens.set(screen.paneId, screen);
     for (const listener of this.screenListeners) listener(screen);
   }
+  publishChat(chat: RemoteChat) {
+    this.chats.set(chat.paneId, chat);
+    for (const listener of this.chatListeners) listener(chat);
+  }
   get listenerCount() {
-    return this.snapshotListeners.size + this.screenListeners.size;
+    return this.snapshotListeners.size + this.screenListeners.size + this.chatListeners.size;
   }
 }
 
@@ -128,6 +144,20 @@ function screen(paneId: string, text: string, at = Date.now()): RemoteScreen {
   };
 }
 
+function chat(paneId: string, text: string, at = Date.now()): RemoteChat {
+  return {
+    paneId,
+    conversationId: "conv-1",
+    items: [
+      { id: "m1", kind: "user", text: "Roda os testes" },
+      { id: "t1", kind: "tool", name: "Bash", detail: "npm test", state: "ok" },
+      { id: "m2", kind: "assistant", text },
+    ],
+    truncated: false,
+    at,
+  };
+}
+
 // ---------------------------------------------------------------- harness
 
 async function makeUserData(): Promise<string> {
@@ -150,6 +180,8 @@ async function startServer(
   options: {
     userDataPath?: string;
     host?: FakeHost;
+    /** Serves this host instead of the fake one (which is then left idle). */
+    serverHost?: RemoteHost;
     preferredPort?: number;
     allowAddress?: (address: string | undefined) => boolean;
     networkInterfaces?: typeof os.networkInterfaces;
@@ -159,7 +191,7 @@ async function startServer(
   const host = options.host ?? new FakeHost();
   const logs: Started["logs"] = [];
   const server = new RemoteServer({
-    host,
+    host: options.serverHost ?? host,
     userDataPath,
     bindAddress: "127.0.0.1",
     preferredPort: options.preferredPort ?? 0,
@@ -412,6 +444,7 @@ describe("RemoteServer", () => {
     for (const [path, type] of [
       ["/", "text/html"],
       ["/app.js", "text/javascript"],
+      ["/markdown.js", "text/javascript"],
       ["/app.css", "text/css"],
       ["/manifest.webmanifest", "application/manifest+json"],
       ["/icon.svg", "image/svg+xml"],
@@ -432,6 +465,9 @@ describe("RemoteServer", () => {
     }
     const html = (await call(started, { path: "/" })).body;
     expect(html).toContain('src="/app.js"');
+    // app.js renders messages with it: it has to be there first.
+    expect(html.indexOf('src="/markdown.js"')).toBeGreaterThan(-1);
+    expect(html.indexOf('src="/markdown.js"')).toBeLessThan(html.indexOf('src="/app.js"'));
     expect(html).not.toMatch(/<script>[^<]/u);
     expect(html).not.toMatch(/\sstyle=/u);
     expect(JSON.parse((await call(started, { path: "/manifest.webmanifest" })).body)).toMatchObject({
@@ -719,6 +755,105 @@ describe("RemoteServer", () => {
     await waitUntil(() => started.host.watched.at(-1)?.length === 0);
 
     expect((await call(started, { path: "/api/events?pane=bad/id", cookie })).status).toBe(400);
+  });
+
+  it("streams a pane's conversation only to the phone watching that pane", async () => {
+    const started = await startServer();
+    started.host.snapshot = snapshot(1);
+    started.host.chats.set("pane-a", chat("pane-a", "Passou tudo."));
+    const { cookie } = await pair(started);
+
+    const list = openEvents(started, cookie);
+    await list.waitFor((events) => events.some((event) => event.event === "state"));
+    const paneA = openEvents(started, cookie, "pane-a");
+    // What was already read is there as soon as the pane is opened.
+    await paneA.waitFor((events) => events.some((event) => event.event === "chat"));
+    expect(paneA.of("chat")[0]).toMatchObject({ paneId: "pane-a", conversationId: "conv-1" });
+    expect(paneA.of("chat")[0].items.at(-1)).toEqual({ id: "m2", kind: "assistant", text: "Passou tudo." });
+    const paneB = openEvents(started, cookie, "pane-b");
+    await paneB.waitFor((events) => events.some((event) => event.event === "state"));
+
+    started.host.publishChat(chat("pane-a", "Agora falhou um."));
+    await paneA.waitFor((events) => events.filter((event) => event.event === "chat").length === 2);
+    started.host.publishSnapshot(snapshot(2));
+    await paneB.waitFor((events) => events.filter((event) => event.event === "state").length === 2);
+    await list.waitFor((events) => events.filter((event) => event.event === "state").length === 2);
+
+    expect(paneA.of("chat").map((entry) => entry.items.at(-1).text)).toEqual(["Passou tudo.", "Agora falhou um."]);
+    expect(paneB.of("chat")).toEqual([]);
+    expect(list.of("chat")).toEqual([]);
+  });
+
+  it("reads a watched pane's conversation off its agent's transcript, end to end", async () => {
+    // The real chain but for the window: server, bridge, feed, a file on disk.
+    const home = await mkdtemp(join(tmpdir(), "ht-remote-chat-e2e-"));
+    cleanup.push(() => rm(home, { recursive: true, force: true }));
+    const cwd = "/repo/app";
+    const projectDir = join(home, ".claude", "projects", cwd.replace(/[^a-zA-Z0-9]/gu, "-"));
+    await mkdir(projectDir, { recursive: true });
+    const transcript = join(projectDir, "conv-0001.jsonl");
+    const record = (value: unknown) => `${JSON.stringify(value)}\n`;
+    await writeFile(transcript, record({ type: "user", uuid: "u1", message: { content: "Roda os testes" } }));
+
+    const feed = new RemoteChatFeed({
+      roots: {
+        claudeProjectsRoot: join(home, ".claude", "projects"),
+        codexRoot: join(home, ".codex"),
+        cursorProjectsRoot: join(home, ".cursor", "projects"),
+      },
+      pollMs: 25,
+    });
+    cleanup.push(() => feed.dispose());
+    const bridge = new RemoteBridge(async () => "", undefined, feed);
+    // The renderer's part: told what phones watch, it says where those
+    // panes keep their transcripts.
+    const watches: string[][] = [];
+    bridge.attachRenderer({
+      sendCommand: () => true,
+      sendWatch: (paneIds) => {
+        watches.push(paneIds);
+        bridge.publishChatSources(
+          Object.fromEntries(paneIds.map((paneId) => [paneId, { agent: "claude" as const, sessionId: "conv-0001", cwd }])),
+        );
+      },
+    });
+    const started = await startServer({ serverHost: bridge });
+    const { cookie } = await pair(started);
+
+    const phone = openEvents(started, cookie, "pane-a");
+    await phone.waitFor((events) => events.some((event) => event.event === "chat"));
+    expect(watches.at(-1)).toEqual(["pane-a"]);
+    expect(phone.of("chat")[0]).toMatchObject({
+      paneId: "pane-a",
+      conversationId: "conv-0001",
+      truncated: false,
+      items: [{ id: "u1", kind: "user", text: "Roda os testes" }],
+    });
+
+    // The agent goes on writing; the phone hears about it.
+    await appendFile(
+      transcript,
+      record({ type: "assistant", uuid: "a1", message: { content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "npm test" } }] } }) +
+        record({ type: "user", uuid: "u2", message: { content: [{ type: "tool_result", tool_use_id: "t1", content: "ok" }] } }) +
+        record({ type: "assistant", uuid: "a2", message: { content: [{ type: "text", text: "Passou tudo." }] } }),
+    );
+    await phone.waitFor((events) => events.some((event) => event.event === "chat" && event.data.includes("Passou tudo.")));
+    expect(phone.of("chat").at(-1).items).toEqual([
+      { id: "u1", kind: "user", text: "Roda os testes" },
+      { id: "t1", kind: "tool", name: "Bash", detail: "npm test", state: "ok" },
+      { id: "a2:0", kind: "assistant", text: "Passou tudo." },
+    ]);
+
+    // A second phone on the same pane gets what was already read at once.
+    const other = openEvents(started, cookie, "pane-a");
+    await other.waitFor((events) => events.some((event) => event.event === "chat"));
+    expect(other.of("chat")[0].items).toHaveLength(3);
+
+    // Nobody looking: the transcript is let go.
+    phone.close();
+    other.close();
+    await waitUntil(() => feed.get("pane-a") === null);
+    expect(watches.at(-1)).toEqual([]);
   });
 
   it("sends only the newest screen to a phone that cannot keep up", async () => {

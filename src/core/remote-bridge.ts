@@ -8,6 +8,7 @@ import {
 import { sendTextToPane } from "../actions/sendAgentCommand";
 import { AGENT_PROFILE_LABELS } from "../config/agents-shared";
 import type {
+  RemoteChatSource,
   RemoteCommand,
   RemoteCommandResult,
   RemoteKey,
@@ -16,11 +17,12 @@ import type {
 } from "../types/remote";
 import type { AgentSession } from "../types/session";
 import { msg } from "../i18n";
+import { resolveClaudeConfigDir } from "./claude-accounts";
 import { resolvePaneConversationView } from "./conversation-display";
 import { logError, logEvent } from "./logger";
 import { readRemoteScreen } from "./remote-screen";
 import { noteSessionUsed } from "./session-hibernation";
-import { collectPaneIds } from "./session-layout";
+import { collectPaneIds, resolvePaneCwd } from "./session-layout";
 import { useSessionStore } from "./session-manager";
 import { getTerminal } from "./terminal-registry";
 
@@ -63,9 +65,54 @@ function paneTitle(state: StoreState, paneId: string, index: number): string {
   return view.name ?? msg.terminal.pane.numbered(index);
 }
 
+/** Agents whose CLI keeps a transcript main can read back as a conversation. */
+function chatAgent(session: AgentSession): RemoteChatSource["agent"] | null {
+  const profile = session.agentProfileId;
+  return profile === "claude" || profile === "codex" ? profile : null;
+}
+
+/** The CLI conversation a pane is on, once it is known. */
+function chatSessionId(state: StoreState, paneId: string): string | undefined {
+  return state.paneResumeAnchors[paneId] ?? state.paneResumeSessionIds[paneId];
+}
+
+/**
+ * Where the conversation of each of `paneIds` is kept, for the ones that
+ * have one. Main reads the transcripts; these paths never reach a phone.
+ */
+export function buildRemoteChatSources(
+  state: StoreState,
+  paneIds: Iterable<string>,
+): Record<string, RemoteChatSource> {
+  const sources: Record<string, RemoteChatSource> = {};
+  for (const paneId of paneIds) {
+    const session = sessionOfPane(state, paneId);
+    const agent = session ? chatAgent(session) : null;
+    const sessionId = chatSessionId(state, paneId);
+    if (!session || !agent || !sessionId) continue;
+    let claudeConfigDir: string | undefined;
+    if (agent === "claude") {
+      try {
+        // The pane's account, never the CLI's global ~/.claude.
+        claudeConfigDir = resolveClaudeConfigDir(session.claudeAccountId);
+      } catch {
+        continue;
+      }
+    }
+    sources[paneId] = {
+      agent,
+      sessionId,
+      cwd: resolvePaneCwd(session, paneId),
+      ...(claudeConfigDir ? { claudeConfigDir } : {}),
+    };
+  }
+  return sources;
+}
+
 function summarizeSession(state: StoreState, session: AgentSession): RemoteSessionSummary {
   const spawned = Boolean(state.spawnedSessionIds[session.id]);
   const hibernatedAt = state.hibernatedSessions[session.id];
+  const agent = chatAgent(session);
   return {
     sessionId: session.id,
     title: session.title,
@@ -91,6 +138,7 @@ function summarizeSession(state: StoreState, session: AgentSession): RemoteSessi
         ...(runtime?.contextPercent !== undefined
           ? { contextPercent: runtime.contextPercent }
           : {}),
+        ...(agent && chatSessionId(state, paneId) ? { chat: true } : {}),
       };
     }),
   };
@@ -266,12 +314,25 @@ export function startRemoteBridge(): () => void {
   const api = window.headTerminal.remote;
   let running = false;
   let lastPublished = "";
+  let lastSources = "";
   let stateTimer: ReturnType<typeof setTimeout> | null = null;
   const streams = new Map<string, ScreenStream>();
+
+  // A watched pane's conversation is read by main, which has to be told
+  // where: again whenever a pane lands on another conversation.
+  const publishChatSources = () => {
+    if (!running) return;
+    const sources = buildRemoteChatSources(useSessionStore.getState(), watched);
+    const key = JSON.stringify(sources);
+    if (key === lastSources) return;
+    lastSources = key;
+    api.publishChatSources(sources);
+  };
 
   const publishState = () => {
     stateTimer = null;
     if (!running) return;
+    publishChatSources();
     const snapshot = buildRemoteSnapshot(useSessionStore.getState());
     // updatedAt aside, an unchanged list is not sent again.
     const key = JSON.stringify(snapshot.sessions);
@@ -306,6 +367,7 @@ export function startRemoteBridge(): () => void {
     for (const paneId of watched) {
       if (!streams.has(paneId)) streams.set(paneId, new ScreenStream(paneId, publishScreen));
     }
+    publishChatSources();
   };
 
   const attachTimer = setInterval(() => {
@@ -317,6 +379,7 @@ export function startRemoteBridge(): () => void {
     running = status.running;
     if (running && !wasRunning) {
       lastPublished = "";
+      lastSources = "";
       scheduleState();
     }
     if (!running) setWatched([]);

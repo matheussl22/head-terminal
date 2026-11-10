@@ -200,6 +200,16 @@ export function parseCodexConversation(lines: readonly string[]): AgentConversat
   return { title: null, messages };
 }
 
+/** The transcript file of a conversation, or null while it is not on disk. */
+export function resolveTranscriptPath(
+  locator: ConversationLocator,
+  roots: AgentSessionRoots,
+): Promise<string | null> {
+  return locator.agent === "claude"
+    ? resolveClaudeTranscript(locator, roots)
+    : resolveCodexTranscript(locator, roots);
+}
+
 /**
  * The pane's conversation, or null when the transcript is not on disk yet (a
  * `claude` sitting at an empty prompt has none) or the id is unknown.
@@ -208,10 +218,7 @@ export async function readAgentConversation(
   locator: ConversationLocator,
   roots: AgentSessionRoots,
 ): Promise<AgentConversation | null> {
-  const filePath =
-    locator.agent === "claude"
-      ? await resolveClaudeTranscript(locator, roots)
-      : await resolveCodexTranscript(locator, roots);
+  const filePath = await resolveTranscriptPath(locator, roots);
   if (!filePath) return null;
   const lines = await readTailLines(filePath, TAIL_MAX_BYTES);
   const conversation =

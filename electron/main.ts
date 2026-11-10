@@ -57,6 +57,7 @@ import { ensureAgentClis } from "./services/agent-cli-install-service";
 import { LiveBrainstormService } from "./services/live-brainstorm-service";
 import { VoiceService } from "./services/voice-service";
 import { RemoteBridge } from "./services/remote-bridge";
+import { RemoteChatFeed } from "./services/remote/remote-chat";
 import { RemoteServer } from "./services/remote/remote-server";
 import { WorkspaceService } from "./services/workspace-service";
 import { bindWindowsTaskbarLaunch } from "./services/windows-launcher";
@@ -412,9 +413,20 @@ async function createServices(): Promise<{
 
   // The phone remote: off until Settings turns it on, then back on at every
   // start. Smoke and E2E runs never open a LAN port.
+  const remoteChat = new RemoteChatFeed({
+    roots: agentSessionRoots,
+    log(event, meta) {
+      diagnostics.appendEvent(JSON.stringify({
+        ts: new Date().toISOString(),
+        event,
+        ...meta,
+      }));
+    },
+  });
   const remoteBridge = new RemoteBridge(
     (bytes, mimeType) => voice.transcribeAudio(bytes, mimeType),
     () => msg.main.remote.windowClosed,
+    remoteChat,
   );
   const remoteServer = new RemoteServer({
     host: remoteBridge,
@@ -526,6 +538,7 @@ async function createServices(): Promise<{
       onStatus: (listener) => remoteServer.onStatus(listener),
       publishState: (snapshot) => remoteBridge.publishState(snapshot),
       publishScreen: (screen) => remoteBridge.publishScreen(screen),
+      publishChatSources: (sources) => remoteBridge.publishChatSources(sources),
       replyCommand: (reply) => remoteBridge.replyCommand(reply),
       attachRenderer: (renderer) => remoteBridge.attachRenderer(renderer),
       watchedPanes: () => remoteBridge.watchedPanes(),
@@ -563,6 +576,7 @@ async function createServices(): Promise<{
         git.dispose();
         await agentHooks.close();
         await remoteServer.close().catch(() => undefined);
+        remoteChat.dispose();
         await Promise.all([
           voice.dispose(),
           live.dispose(),

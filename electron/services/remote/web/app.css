@@ -44,6 +44,7 @@
   --bar-h: 56px;
   --radius: 12px;
   --term-font: 12px;
+  --chat-font: 15px;
   --term-bg: var(--bg-0);
   --term-fg: var(--t-1);
 
@@ -932,6 +933,14 @@ svg.i {
   overflow-wrap: normal;
 }
 
+/* A URL on the screen: it keeps the terminal's colors, a tap opens it. */
+.term a {
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-color: rgba(138, 184, 255, 0.75);
+  text-underline-offset: 2px;
+}
+
 /* Beats the screen's own classes (.term .kN), which come later. */
 .term .l .cur {
   background: var(--term-fg);
@@ -1130,6 +1139,713 @@ svg.i {
 
 .send-btn svg.i {
   stroke-width: 2.5;
+}
+
+/* ------------------------------------------------------------ view switch */
+
+/* Conversation | terminal, for a pane that has both. */
+.seg {
+  flex: 0 0 auto;
+  display: inline-flex;
+  padding: 3px;
+  border-radius: 11px;
+  background: var(--bg-3);
+}
+
+.seg-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 38px;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--t-3);
+}
+
+.seg-btn svg.i {
+  width: 18px;
+  height: 18px;
+}
+
+.seg-btn[aria-selected="true"] {
+  background: var(--bg-0);
+  color: var(--accent);
+  box-shadow: 0 0 0 1px var(--b-2);
+}
+
+/* ------------------------------------------------------------ conversation */
+
+/* The agent's transcript as something to read: prose in the UI font at the
+   phone's own width, instead of a terminal's columns. */
+.is-chat .term-wrap {
+  background: var(--bg-0);
+}
+
+.chat {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  outline: none;
+  font-size: var(--chat-font);
+  line-height: 1.5;
+}
+
+.chat-items {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: 100%;
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 14px 14px 22px;
+}
+
+.chat-note {
+  margin: 0;
+  color: var(--t-3);
+  font-size: 12px;
+  text-align: center;
+}
+
+.msg {
+  min-width: 0;
+}
+
+.msg-body {
+  overflow-wrap: anywhere;
+}
+
+.msg-user {
+  align-self: flex-end;
+  max-width: 88%;
+  padding: 9px 13px;
+  border: 1px solid rgba(240, 168, 50, 0.22);
+  border-radius: 16px 16px 4px 16px;
+  background: var(--accent-subtle);
+}
+
+.msg-user .msg-body {
+  white-space: pre-wrap;
+}
+
+.msg-user.is-pending {
+  opacity: 0.7;
+}
+
+.msg-note {
+  display: block;
+  margin-top: 2px;
+  color: var(--t-3);
+  font-size: 11px;
+  text-align: right;
+}
+
+/* A long message from before the last turn: its first lines, fading out. */
+.msg.is-folded .msg-body {
+  max-height: 300px;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(#000 60%, transparent);
+  mask-image: linear-gradient(#000 60%, transparent);
+}
+
+.msg-more {
+  display: block;
+  min-height: 36px;
+  margin-top: 6px;
+  padding: 0 14px;
+  border: 1px solid var(--b-2);
+  border-radius: 999px;
+  background: var(--bg-2);
+  color: var(--t-2);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.msg-more:active {
+  background: var(--bg-4);
+}
+
+.msg-user .msg-more {
+  margin-left: auto;
+}
+
+/* Markdown (markdown.js builds the elements). */
+.md > :first-child {
+  margin-top: 0;
+}
+
+.md > :last-child {
+  margin-bottom: 0;
+}
+
+.md p {
+  margin: 0 0 0.7em;
+}
+
+.md h1,
+.md h2,
+.md h3,
+.md h4,
+.md h5,
+.md h6 {
+  margin: 1.1em 0 0.45em;
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+}
+
+.md h1 { font-size: 1.3em; }
+.md h2 { font-size: 1.18em; }
+.md h3 { font-size: 1.07em; }
+
+.md h4,
+.md h5,
+.md h6 {
+  color: var(--t-2);
+  font-size: 1em;
+}
+
+.md ul,
+.md ol {
+  margin: 0 0 0.7em;
+  padding-left: 1.35em;
+}
+
+.md li {
+  margin: 0.22em 0;
+}
+
+.md li > ul,
+.md li > ol {
+  margin: 0.22em 0 0;
+}
+
+.md li > p {
+  margin: 0 0 0.4em;
+}
+
+.md li.md-task {
+  position: relative;
+  margin-left: -1.35em;
+  padding-left: 1.6em;
+  list-style: none;
+}
+
+.md-check {
+  position: absolute;
+  top: 0.28em;
+  left: 0;
+  width: 1em;
+  height: 1em;
+  border: 1.5px solid var(--b-3);
+  border-radius: 4px;
+}
+
+.md-task.is-done .md-check {
+  border-color: var(--s-working);
+  background: var(--s-working);
+}
+
+.md-task.is-done .md-check::after {
+  content: "";
+  position: absolute;
+  top: 0.06em;
+  left: 0.26em;
+  width: 0.26em;
+  height: 0.52em;
+  border: solid var(--bg-0);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+
+.md a,
+.msg-user a {
+  color: #8ab8ff;
+  text-decoration: underline;
+  text-decoration-color: rgba(138, 184, 255, 0.45);
+  text-underline-offset: 2px;
+}
+
+.md code {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--bg-3);
+  font-family: var(--mono);
+  font-size: 0.88em;
+}
+
+.md blockquote {
+  margin: 0 0 0.7em;
+  padding: 2px 0 2px 12px;
+  border-left: 3px solid var(--b-3);
+  color: var(--t-2);
+}
+
+.md hr {
+  height: 1px;
+  margin: 1em 0;
+  border: 0;
+  background: var(--b-2);
+}
+
+/* Code keeps its lines: it scrolls sideways instead of wrapping. */
+.md-code {
+  margin: 0 0 0.8em;
+  border: 1px solid var(--b-1);
+  border-radius: 10px;
+  background: var(--bg-1);
+  overflow: hidden;
+}
+
+.md-code-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 32px;
+  padding: 0 4px 0 12px;
+  border-bottom: 1px solid var(--b-1);
+  color: var(--t-3);
+  font-size: 12px;
+}
+
+.md-code-lang {
+  font-family: var(--mono);
+}
+
+.md-copy {
+  min-height: 30px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--t-2);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.md-copy:active {
+  background: var(--bg-3);
+}
+
+.md-code pre {
+  margin: 0;
+  padding: 10px 12px;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  font-family: var(--mono);
+  font-size: 0.82em;
+  line-height: 1.45;
+  font-variant-ligatures: none;
+}
+
+.md-code pre code {
+  padding: 0;
+  background: none;
+  font-size: inherit;
+  white-space: pre;
+  overflow-wrap: normal;
+}
+
+/* So does a table wider than the phone. */
+.md-table {
+  margin: 0 0 0.8em;
+  border: 1px solid var(--b-1);
+  border-radius: 10px;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.md-table table {
+  min-width: 100%;
+  border-collapse: collapse;
+  font-size: 0.92em;
+}
+
+.md-table th,
+.md-table td {
+  min-width: 5.5em;
+  padding: 7px 10px;
+  border-right: 1px solid var(--b-1);
+  border-bottom: 1px solid var(--b-1);
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: normal;
+}
+
+/* A file name or an identifier in a cell stays in one piece. */
+.md-table code {
+  white-space: nowrap;
+}
+
+.md-table th {
+  background: var(--bg-2);
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.md-table tr > :last-child {
+  border-right: 0;
+}
+
+.md-table tbody tr:last-child > * {
+  border-bottom: 0;
+}
+
+.md-table .al-center { text-align: center; }
+.md-table .al-right { text-align: right; }
+
+/* A run of tool calls: one line, opened on demand. */
+.acts {
+  border: 1px solid var(--b-1);
+  border-radius: 10px;
+  background: var(--bg-1);
+  color: var(--t-2);
+  font-size: 13px;
+  line-height: 1.4;
+  overflow: hidden;
+}
+
+.acts.is-live {
+  border-color: rgba(63, 185, 80, 0.32);
+}
+
+.acts-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 40px;
+  padding: 0 8px 0 11px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+}
+
+.acts-head:active {
+  background: var(--bg-3);
+}
+
+.acts-title {
+  flex: 0 0 auto;
+  color: var(--t-1);
+  font-weight: 600;
+}
+
+.acts-sub {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--t-3);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.acts-fail {
+  flex: 0 0 auto;
+  color: #ff8a84;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.acts-head > svg.i {
+  width: 16px;
+  height: 16px;
+  color: var(--t-3);
+  transition: transform 0.15s ease;
+}
+
+.acts.is-open .acts-head > svg.i {
+  transform: rotate(90deg);
+}
+
+.acts-list {
+  margin: 0;
+  padding: 3px 0 6px;
+  border-top: 1px solid var(--b-1);
+  list-style: none;
+}
+
+.act {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 4px 11px;
+}
+
+.acts-one .act {
+  align-items: center;
+  min-height: 38px;
+}
+
+.act-name {
+  flex: 0 0 auto;
+  color: var(--t-1);
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.act-detail {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--t-3);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Opened, a call says all of what it was about. */
+.acts-list .act-detail {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.act.is-error .act-detail {
+  color: #ff8a84;
+}
+
+.act-state {
+  display: inline-grid;
+  place-items: center;
+  align-self: center;
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+}
+
+.acts-list .act-state {
+  align-self: flex-start;
+  margin-top: 2px;
+}
+
+.act-state svg.i {
+  width: 13px;
+  height: 13px;
+  stroke-width: 2.6;
+}
+
+.act-state.is-ok {
+  color: var(--s-working);
+}
+
+.act-state.is-error {
+  color: var(--s-error);
+}
+
+.act-state.is-none::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--b-3);
+}
+
+.act-state.is-running::before {
+  content: "";
+  width: 11px;
+  height: 11px;
+  border: 2px solid var(--s-working);
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+
+/* What a tool call published: opened in another tab, or its link copied. */
+.artifact {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  padding: 12px;
+  border: 1px solid var(--accent-muted);
+  border-radius: var(--radius);
+  background: linear-gradient(180deg, rgba(240, 168, 50, 0.1), rgba(240, 168, 50, 0.03));
+}
+
+.artifact-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.artifact-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  flex: 0 0 auto;
+  border-radius: 10px;
+  background: var(--accent-subtle);
+  color: var(--accent);
+}
+
+.artifact-titles {
+  min-width: 0;
+}
+
+.artifact-title {
+  display: -webkit-box;
+  overflow: hidden;
+  font-weight: 650;
+  line-height: 1.3;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
+.artifact-sub {
+  overflow: hidden;
+  color: var(--t-3);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.artifact-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.artifact-actions .btn {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 0 10px;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.artifact-actions svg.i {
+  width: 16px;
+  height: 16px;
+}
+
+/* ------------------------------------------------------------ question dock */
+
+/* In the conversation view, the piece of the terminal that is asking: a
+   permission request or a question exists only as what the TUI drew. */
+.ask {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  max-height: 46%;
+  border-top: 1px solid rgba(88, 166, 255, 0.45);
+  background: var(--term-bg);
+}
+
+.ask-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 38px;
+  padding: 0 6px 0 12px;
+  border-bottom: 1px solid rgba(88, 166, 255, 0.2);
+  background: rgba(88, 166, 255, 0.1);
+}
+
+.ask-open {
+  flex: 0 0 auto;
+  min-height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #9ccaff;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ask-open:active {
+  background: rgba(88, 166, 255, 0.16);
+}
+
+.ask-screen {
+  min-height: 0;
+  padding: 8px 10px 10px;
+}
+
+/* The agent is working: how long for, and a way to stop it. */
+.busy {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 40px;
+  padding: 0 6px 0 14px;
+  border-top: 1px solid var(--b-1);
+  background: var(--bg-1);
+}
+
+.busy .st {
+  gap: 8px;
+}
+
+.busy .ago {
+  font-weight: 500;
+}
+
+.busy-stop {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 11px;
+  border: 1px solid var(--b-2);
+  border-radius: 8px;
+  background: var(--bg-3);
+  color: var(--t-1);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.busy-stop:active {
+  background: var(--bg-4);
+}
+
+.busy-stop svg.i {
+  width: 12px;
+  height: 12px;
+  fill: currentColor;
+}
+
+/* Under a sleeping session's conversation, in the composer's place. */
+.wake-bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px max(10px, var(--sab)) 14px;
+  border-top: 1px solid var(--b-1);
+  background: var(--bg-1);
+  color: var(--t-2);
+  font-size: 14px;
+}
+
+.wake-bar-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.wake-bar > svg.i {
+  color: var(--t-3);
+}
+
+/* Off-screen field the copy fallback selects from. */
+.clip {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
 }
 
 /* ------------------------------------------------------------ menu & toast */

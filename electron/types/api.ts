@@ -1,5 +1,6 @@
 import type { LanguagePreference, Locale } from "../../src/i18n/locale";
 import type {
+  RemoteChatSource,
   RemoteCommandReply,
   RemoteCommandRequest,
   RemoteScreen,
@@ -591,6 +592,9 @@ export interface HeadTerminalApi {
     publishState(snapshot: RemoteSnapshot): void;
     /** A watched pane's screen; sent whenever it changes. */
     publishScreen(screen: RemoteScreen): void;
+    /** Where each watched pane's agent keeps its transcript, by pane id;
+     * main reads the conversation from there. Sent whenever it changes. */
+    publishChatSources(sources: Record<string, RemoteChatSource>): void;
     /** The panes some phone is looking at; their screens are wanted. */
     onWatch(callback: (paneIds: string[]) => void): Unsubscribe;
     getWatched(): Promise<string[]>;

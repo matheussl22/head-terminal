@@ -55,6 +55,7 @@ import type {
 } from "../types/api";
 import { IPC_CHANNELS } from "./channels";
 import type {
+  RemoteChatSource,
   RemoteCommandReply,
   RemoteScreen,
   RemoteSnapshot,
@@ -208,6 +209,7 @@ export interface IpcServices {
     onStatus(listener: (status: RemoteStatus) => void): () => void;
     publishState(snapshot: RemoteSnapshot): void;
     publishScreen(screen: RemoteScreen): void;
+    publishChatSources(sources: Record<string, RemoteChatSource>): void;
     replyCommand(reply: RemoteCommandReply): void;
     attachRenderer(renderer: RemoteRenderer | null): void;
     watchedPanes(): string[];
@@ -645,6 +647,9 @@ export function registerIpc({
     if (!Array.isArray(screen.lines) || !Array.isArray(screen.styles)) return;
     services.remote?.publishScreen(screen as unknown as RemoteScreen);
   });
+  on(IPC_CHANNELS.remote.publishChatSources, (_event, value) => {
+    services.remote?.publishChatSources(validateRemoteChatSources(value));
+  });
   on(IPC_CHANNELS.remote.commandReply, (_event, value) => {
     const reply = asRecord(value, "reply");
     const result = asRecord(reply.result, "result");
@@ -1004,6 +1009,43 @@ function validateLivePaneConversation(value: unknown): LivePaneConversation {
           }),
         }),
   };
+}
+
+/** A phone looks at one pane at a time; a handful of phones, a handful of panes. */
+const MAX_REMOTE_CHAT_SOURCES = 64;
+
+function validateRemoteChatSources(value: unknown): Record<string, RemoteChatSource> {
+  const record = asRecord(value, "sources");
+  const entries = Object.entries(record);
+  if (entries.length > MAX_REMOTE_CHAT_SOURCES) {
+    throw new TypeError("sources has too many panes");
+  }
+  const sources: Record<string, RemoteChatSource> = {};
+  for (const [paneId, entry] of entries) {
+    asString(paneId, "sources.paneId", { maxLength: 128 });
+    const source = asRecord(entry, "sources.pane");
+    if (source.agent !== "claude" && source.agent !== "codex") {
+      throw new TypeError("sources.pane.agent must be claude or codex");
+    }
+    const sessionId = asString(source.sessionId, "sources.pane.sessionId", { maxLength: 128 });
+    // The id becomes a file name under the profile's transcripts.
+    if (!AGENT_SESSION_ID_PATTERN.test(sessionId)) {
+      throw new TypeError("sources.pane.sessionId is not an agent session id");
+    }
+    sources[paneId] = {
+      agent: source.agent,
+      sessionId,
+      cwd: asString(source.cwd, "sources.pane.cwd", { maxLength: 16_384 }),
+      ...(source.claudeConfigDir === undefined
+        ? {}
+        : {
+            claudeConfigDir: asString(source.claudeConfigDir, "sources.pane.claudeConfigDir", {
+              maxLength: 4_096,
+            }),
+          }),
+    };
+  }
+  return sources;
 }
 
 function validateLiveDelegationInput(value: unknown): LiveDelegationInput {

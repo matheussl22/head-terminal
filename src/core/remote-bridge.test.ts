@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AgentSession } from "../types/session";
-import { buildRemoteSnapshot, runRemoteCommand } from "./remote-bridge";
+import { setCachedPlatformInfoForTests } from "./platform-info";
+import { buildRemoteChatSources, buildRemoteSnapshot, runRemoteCommand } from "./remote-bridge";
 import { collectPaneIds } from "./session-layout";
 import { createEmptySession, useSessionStore } from "./session-manager";
 
@@ -87,6 +88,44 @@ describe("buildRemoteSnapshot", () => {
     const summary = buildRemoteSnapshot(useSessionStore.getState()).sessions[1];
     expect(summary.state).toBe("hibernated");
     expect(summary.hibernatedAt).toEqual(expect.any(Number));
+  });
+});
+
+describe("buildRemoteChatSources", () => {
+  const home = { platform: "linux", homeDir: "/home/test" } as unknown as Parameters<
+    typeof setCachedPlatformInfoForTests
+  >[0];
+
+  afterEach(() => setCachedPlatformInfoForTests(null));
+
+  it("says a pane has a conversation once its agent's transcript is known", () => {
+    const { shownPane, asleepPane } = setup();
+    const [shown, asleep] = buildRemoteSnapshot(useSessionStore.getState()).sessions;
+    expect(shown.panes[0]).toMatchObject({ paneId: shownPane, chat: true });
+    // A shell keeps no transcript.
+    expect(asleep.panes[0]).not.toHaveProperty("chat");
+    expect(asleep.panes[0].paneId).toBe(asleepPane);
+  });
+
+  it("points main at the transcript of each pane that has one, in the pane's own profile", () => {
+    setCachedPlatformInfoForTests(home);
+    const { shownPane, asleepPane } = setup();
+    expect(
+      buildRemoteChatSources(useSessionStore.getState(), [shownPane, asleepPane, "gone"]),
+    ).toEqual({
+      [shownPane]: {
+        agent: "claude",
+        sessionId: "conv-1",
+        cwd: "/repo/shown",
+        claudeConfigDir: "/home/test/.head-terminal/claude-profiles/default",
+      },
+    });
+    expect(buildRemoteChatSources(useSessionStore.getState(), [])).toEqual({});
+  });
+
+  it("leaves a Claude pane out while its profile's directory is unknown", () => {
+    const { shownPane } = setup();
+    expect(buildRemoteChatSources(useSessionStore.getState(), [shownPane])).toEqual({});
   });
 });
 

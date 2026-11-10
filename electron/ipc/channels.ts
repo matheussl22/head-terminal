@@ -107,6 +107,8 @@ export const IPC_CHANNELS = {
     status: "remote:status",
     publishState: "remote:publish-state",
     publishScreen: "remote:publish-screen",
+    /** Where the watched panes' agents keep their transcripts. */
+    publishChatSources: "remote:publish-chat-sources",
     /** Main → renderer: panes whose screens some phone is looking at. */
     watch: "remote:watch",
     /** The panes phones look at now, for a renderer that just (re)loaded. */

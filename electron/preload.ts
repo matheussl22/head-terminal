@@ -241,6 +241,8 @@ const api: HeadTerminalApi = {
       ipcRenderer.send(IPC_CHANNELS.remote.publishState, snapshot),
     publishScreen: (screen) =>
       ipcRenderer.send(IPC_CHANNELS.remote.publishScreen, screen),
+    publishChatSources: (sources) =>
+      ipcRenderer.send(IPC_CHANNELS.remote.publishChatSources, sources),
     onWatch: (callback) => subscribe<string[]>(IPC_CHANNELS.remote.watch, callback),
     getWatched: () => ipcRenderer.invoke(IPC_CHANNELS.remote.getWatched),
     onCommand: (callback) =>

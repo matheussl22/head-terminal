@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 
 import type {
+  RemoteChat,
+  RemoteChatSource,
   RemoteCommand,
   RemoteCommandReply,
   RemoteCommandRequest,
@@ -27,6 +29,15 @@ export interface RemoteRenderer {
   sendWatch(paneIds: string[]): void;
 }
 
+/** Reads the watched panes' conversations off their transcripts (see
+ * remote/remote-chat.ts); the bridge only tells it where and which. */
+export interface RemoteChatReader {
+  setSources(sources: Readonly<Record<string, RemoteChatSource>>): void;
+  setWatched(paneIds: readonly string[]): void;
+  get(paneId: string): RemoteChat | null;
+  onChat(listener: (chat: RemoteChat) => void): () => void;
+}
+
 type Listener<T> = (value: T) => void;
 
 export class RemoteBridge {
@@ -45,6 +56,8 @@ export class RemoteBridge {
     private readonly transcribeAudio: (bytes: Uint8Array, mimeType: string) => Promise<string>,
     /** Read when needed: the language can change while the app runs. */
     private readonly unavailableMessage: () => string = () => "Head Terminal window is not open",
+    /** Without one, phones only ever get the terminal. */
+    private readonly chatReader: RemoteChatReader | null = null,
   ) {}
 
   /** The window that answers; null while there is none (macOS, closed). */
@@ -79,6 +92,11 @@ export class RemoteBridge {
     for (const listener of this.screenListeners) listener(screen);
   }
 
+  /** Where each watched pane's agent keeps its transcript. */
+  publishChatSources(sources: Readonly<Record<string, RemoteChatSource>>): void {
+    this.chatReader?.setSources(sources);
+  }
+
   replyCommand(reply: RemoteCommandReply): void {
     const entry = this.pending.get(reply.requestId);
     if (!entry) return;
@@ -107,12 +125,21 @@ export class RemoteBridge {
     return () => this.screenListeners.delete(listener);
   }
 
+  getChat(paneId: string): RemoteChat | null {
+    return this.chatReader?.get(paneId) ?? null;
+  }
+
+  onChat(listener: Listener<RemoteChat>): () => void {
+    return this.chatReader?.onChat(listener) ?? (() => undefined);
+  }
+
   watchedPanes(): string[] {
     return [...this.watched];
   }
 
   setWatchedPanes(paneIds: readonly string[]): void {
     this.watched = [...new Set(paneIds)].sort();
+    this.chatReader?.setWatched(this.watched);
     this.renderer?.sendWatch(this.watched);
   }
 

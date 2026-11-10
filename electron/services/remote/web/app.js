@@ -5,8 +5,14 @@
  * classes, CSS custom properties (CSSOM) or a constructed stylesheet.
  *
  * State arrives over one EventSource (/api/events): `state` carries the
- * whole session list, `screen` the terminal the user has open. Everything
+ * whole session list, `screen` the terminal the user has open and `chat`
+ * that pane's conversation, read from its agent's transcript. Everything
  * the phone does is a POST to /api/command (or /api/transcribe for audio).
+ *
+ * A pane with a conversation opens on it — prose and Markdown that wrap at
+ * the phone's width, tool calls folded into one line — with the terminal
+ * one tap away; any other pane is its terminal. markdown.js, loaded before
+ * this file, renders the messages.
  */
 (function () {
   "use strict";
@@ -115,6 +121,27 @@
       keyTab: "Tab",
       keyShiftTab: "⇧Tab",
       keyCtrlC: "Ctrl+C",
+      viewChat: "Conversa",
+      viewTerm: "Terminal",
+      loadingChat: "Carregando a conversa…",
+      chatTruncated: "As mensagens mais antigas ficam no PC.",
+      actions: (n) => `${n} ações`,
+      failed: (n) => (n === 1 ? "1 erro" : `${n} erros`),
+      placeholderChat: "Mensagem para o agente",
+      showAll: "Mostrar tudo",
+      copy: "Copiar",
+      copied: "Copiado",
+      copyFailed: "Não deu para copiar.",
+      artifact: "Artefato",
+      openLink: "Abrir",
+      copyLink: "Copiar link",
+      linkCopied: "Link copiado.",
+      openTerminal: "Ver terminal",
+      stop: "Interromper",
+      toEnd: "recentes",
+      sending: "enviando…",
+      pasted: "Texto colado no terminal.",
+      textSize: "Tamanho do texto",
     },
     en: {
       connecting: "Connecting…",
@@ -215,6 +242,27 @@
       keyTab: "Tab",
       keyShiftTab: "⇧Tab",
       keyCtrlC: "Ctrl+C",
+      viewChat: "Conversation",
+      viewTerm: "Terminal",
+      loadingChat: "Loading the conversation…",
+      chatTruncated: "Older messages stay on the computer.",
+      actions: (n) => `${n} actions`,
+      failed: (n) => (n === 1 ? "1 error" : `${n} errors`),
+      placeholderChat: "Message to the agent",
+      showAll: "Show all",
+      copy: "Copy",
+      copied: "Copied",
+      copyFailed: "Could not copy.",
+      artifact: "Artifact",
+      openLink: "Open",
+      copyLink: "Copy link",
+      linkCopied: "Link copied.",
+      openTerminal: "Open terminal",
+      stop: "Stop",
+      toEnd: "latest",
+      sending: "sending…",
+      pasted: "Text pasted into the terminal.",
+      textSize: "Text size",
     },
   };
 
@@ -268,6 +316,11 @@
     check: '<path d="M20 6 9 17l-5-5"/>',
     terminal: '<path d="m4 17 6-6-6-6"/><path d="M12 19h8"/>',
     gone: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="m9.5 9.5 5 5M14.5 9.5l-5 5"/>',
+    chat: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+    external: '<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
+    copy: '<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
+    sparkle: '<path d="m12 3 1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M19 15v4M17 17h4"/>',
+    x: '<path d="M18 6 6 18M6 6l12 12"/>',
   };
 
   function icon(name) {
@@ -304,11 +357,16 @@
   const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
   const FONT_MIN = 9;
   const FONT_MAX = 22;
+  const CHAT_FONT_MIN = 13;
+  const CHAT_FONT_MAX = 21;
 
   const prefs = {
     wrap: storage.get("ht.remote.wrap", true) !== false,
     fontSize: clamp(Number(storage.get("ht.remote.fontSize", 12)) || 12, FONT_MIN, FONT_MAX),
+    chatFontSize: clamp(Number(storage.get("ht.remote.chatFontSize", 15)) || 15, CHAT_FONT_MIN, CHAT_FONT_MAX),
     submit: storage.get("ht.remote.submit", true) !== false,
+    /** What a pane with a conversation opens on: "chat" or "term". */
+    view: storage.get("ht.remote.view", "chat") === "term" ? "term" : "chat",
   };
 
   // ------------------------------------------------------------------ state
@@ -333,6 +391,22 @@
     defaultName: "",
     /** Pane + wait the answer keys were last scrolled into view for. */
     hotKey: null,
+    /** The open pane's conversation, once the PC sent it. */
+    chat: null,
+    /** Until when a pane that has a conversation waits for it to arrive. */
+    chatDeadline: 0,
+    followChat: true,
+    /** "chat" or "term": the view on screen now. */
+    shownView: null,
+    /** The view the user asked for in the pane that is open, if any. */
+    viewPicked: null,
+    /** Messages sent from here that the transcript does not have yet. */
+    pending: [],
+    /** Tool groups the user opened, and old messages unfolded. */
+    openGroups: new Set(),
+    unfolded: new Set(),
+    /** Pane + wait the question dock was last scrolled to its end for. */
+    askKey: null,
   };
 
   const pcNow = () => Date.now() - state.skew;
@@ -528,6 +602,14 @@
       state.screen = null;
       state.follow = true;
       $("term-lines").replaceChildren();
+      resetChat();
+      if (paneId) {
+        // A conversation that never comes must not hold the terminal back.
+        state.chatDeadline = Date.now() + CHAT_WAIT_MS;
+        setTimeout(() => {
+          if (state.view === "terminal" && state.paneId === paneId && !state.chat) renderTerminal();
+        }, CHAT_WAIT_MS + 50);
+      }
       loadDraft();
     }
     if (paneId) {
@@ -611,6 +693,14 @@
         // Same as above.
       }
     });
+    es.addEventListener("chat", (event) => {
+      if (source !== es) return;
+      try {
+        onChat(JSON.parse(event.data));
+      } catch (error) {
+        // Same as above.
+      }
+    });
     es.addEventListener("bye", () => {
       if (source !== es) return;
       disconnect();
@@ -681,7 +771,20 @@
 
   function onScreen(screen) {
     if (!screen || screen.paneId !== state.paneId || !Array.isArray(screen.lines)) return;
+    const first = !state.screen;
     state.screen = screen;
+    if (state.view !== "terminal") return;
+    // Frames come several times a second: only what shows them is redrawn.
+    if (first || !$("term-empty").hidden) renderTerminal();
+    else if (state.shownView === "term") renderScreen();
+    else if (!$("ask").hidden) renderAskScreen();
+  }
+
+  function onChat(chat) {
+    if (!chat || chat.paneId !== state.paneId || !Array.isArray(chat.items)) return;
+    // The pane moved to another conversation (/clear, a resume): start over.
+    if (state.chat && state.chat.conversationId !== chat.conversationId) resetChat();
+    state.chat = chat;
     if (state.view === "terminal") renderTerminal();
   }
 
@@ -885,6 +988,46 @@
     await command({ type: "send-key", paneId: state.paneId, key });
   }
 
+  /** How long a pane that has a conversation waits for it before settling
+   * for the terminal. */
+  const CHAT_WAIT_MS = 4000;
+
+  /**
+   * Which of a pane's two views is up. A pane whose agent keeps a transcript
+   * opens on its conversation; every other pane, and a conversation with
+   * nothing in it yet, is the terminal.
+   */
+  function viewMode(found) {
+    const terminal = { view: "term", choice: false, loading: false };
+    if (!found || !found.pane.chat) return terminal;
+    const live = found.session.state === "live";
+    const chat = state.chat;
+    if (!chat) {
+      const waits = Date.now() < state.chatDeadline && (prefs.view === "chat" || !live);
+      return waits ? { view: "chat", choice: false, loading: true } : terminal;
+    }
+    if (!chat.items.length && !state.pending.length) return terminal;
+    // A sleeping session has no terminal: its conversation is all there is.
+    if (!live) return { view: "chat", choice: false, loading: false };
+    // The agent left and a shell took its place: what is typed now goes to
+    // that shell, so the terminal is shown unless the conversation is asked for.
+    if (agentGone(found)) return { view: state.viewPicked || "term", choice: true, loading: false };
+    return { view: prefs.view, choice: true, loading: false };
+  }
+
+  /** The pane's agent ended: what runs there now, if anything, is a shell. */
+  function agentGone(found) {
+    if (!found || found.session.state !== "live") return false;
+    return found.pane.activity === "agent_fallback" || found.pane.activity === "exited";
+  }
+
+  function setViewPref(view) {
+    prefs.view = view;
+    state.viewPicked = view;
+    storage.set("ht.remote.view", view);
+    renderTerminal();
+  }
+
   function renderTerminal() {
     const found = findPane(state.paneId);
     const title = $("term-title");
@@ -892,17 +1035,16 @@
     const statusSlot = $("term-status");
     const empty = $("term-empty");
     const keys = $("keys");
-    const composer = $("composer");
+    const live = !!found && found.session.state === "live";
+    const waiting = live && found.pane.activity === "waiting_input";
 
     if (found) {
       const { session, pane } = found;
       title.textContent = `${pane.index} · ${pane.title || t("terminalN", pane.index)}`;
       sessionLabel.textContent = session.title || shortPath(session.cwd);
-      const status = paneStatus(session, pane);
-      statusSlot.replaceWith(Object.assign(statusEl(status), { id: "term-status" }));
-      const hot = session.state === "live" && pane.activity === "waiting_input";
-      for (const button of keys.querySelectorAll("[data-hot]")) button.classList.toggle("is-hot", hot);
-      const hotKey = hot ? `${pane.paneId}:${pane.activitySince}` : null;
+      statusSlot.replaceWith(Object.assign(statusEl(paneStatus(session, pane)), { id: "term-status" }));
+      for (const button of keys.querySelectorAll("[data-hot]")) button.classList.toggle("is-hot", waiting);
+      const hotKey = waiting ? `${pane.paneId}:${pane.activitySince}` : null;
       if (hotKey && hotKey !== state.hotKey) {
         const first = keys.querySelector("[data-hot]");
         // After layout: the bar may only now be shown.
@@ -918,21 +1060,23 @@
     }
     $("term-offline").hidden = state.conn === "online";
 
+    settlePending(live && found.pane.activity === "working");
+    const mode = viewMode(found);
+    const chatView = mode.view === "chat";
+
     let emptyContent = null;
-    let interactive = true;
     if (!state.snapshot) {
       emptyContent = [h("span", { class: "spin" }), h("p", { class: "empty-text", text: t("connecting") })];
-      interactive = false;
     } else if (!found) {
-      interactive = false;
       emptyContent = [
         h("span", { class: "empty-icon" }, icon("gone")),
         h("p", { class: "empty-title", text: t("paneGone") }),
         h("p", { class: "empty-text", text: t("paneGoneHint") }),
         h("button", { class: "btn", type: "button", onclick: goBack, text: t("backToSessions") }),
       ];
-    } else if (found.session.state !== "live") {
-      interactive = false;
+    } else if (mode.loading) {
+      emptyContent = [h("span", { class: "spin" }), h("p", { class: "empty-text", text: t("loadingChat") })];
+    } else if (!live && !chatView) {
       const hibernated = found.session.state === "hibernated";
       emptyContent = [
         h("span", { class: "empty-icon" }, icon("moon")),
@@ -940,24 +1084,59 @@
         h("p", { class: "empty-text", text: t("sleepingHint") }),
         wakeButton(found.session.sessionId),
       ];
-    } else if (!state.screen) {
+    } else if (!chatView && !state.screen) {
       emptyContent = [h("span", { class: "spin" }), h("p", { class: "empty-text", text: t("loadingScreen") })];
     }
 
-    keys.hidden = !interactive;
-    composer.hidden = !interactive;
+    $("chat").hidden = !chatView;
+    $("term").hidden = chatView;
+    $("app").classList.toggle("is-chat", chatView);
+    $("view-switch").hidden = !mode.choice;
+    $("view-chat").setAttribute("aria-selected", String(chatView));
+    $("view-term").setAttribute("aria-selected", String(!chatView));
+    if (state.shownView !== mode.view) {
+      // A view that just came up starts at its end.
+      state.shownView = mode.view;
+      if (chatView) state.followChat = true;
+      else state.follow = true;
+      $("live-btn").replaceChildren(icon("down"), h("span", { text: t(chatView ? "toEnd" : "live") }));
+    }
+    // What is typed goes to the agent only while there is one to take it.
+    if (micSupported) input().placeholder = t(chatView && !agentGone(found) ? "placeholderChat" : "placeholder");
+
+    // The conversation needs the keys only to answer what the terminal asks.
+    keys.hidden = !live || (chatView && !waiting);
+    $("composer").hidden = !live;
+    renderWakeBar(found, !live && chatView && !mode.loading);
+
     if (emptyContent) {
       empty.replaceChildren(h("div", { class: "empty" }, emptyContent));
       empty.hidden = false;
       $("live-btn").hidden = true;
     } else {
       empty.hidden = true;
-      renderScreen();
+      if (chatView) renderChat(found);
+      else renderScreen();
     }
-    if (!interactive) {
+    renderAsk(found, live && chatView && waiting && !mode.loading);
+    renderBusy(found, live && chatView && !mode.loading);
+    if (!live) {
       cancelRecording();
       $("rec-strip").hidden = true;
     }
+  }
+
+  /** Under a sleeping session's conversation, where the composer would be. */
+  function renderWakeBar(found, show) {
+    const bar = $("wake-bar");
+    bar.hidden = !show;
+    if (!show) return;
+    const hibernated = found.session.state === "hibernated";
+    bar.replaceChildren(
+      icon("moon"),
+      h("span", { class: "wake-bar-text", text: hibernated ? t("hibernatedTitle") : t("notStartedTitle") }),
+      wakeButton(found.session.sessionId),
+    );
   }
 
   // Styles of the screen become classes in a stylesheet built here: the CSP
@@ -1022,60 +1201,117 @@
   const RULE_LINE = /^[\s─-╿]{16,}$/;
 
   function appendRuns(line, runs, styles, cursorCol) {
+    // The line as [text, class] pieces first: a URL may span several.
+    const pieces = [];
     let col = 0;
-    let plain = "";
     let cursorDone = cursorCol < 0;
     for (const run of runs) {
       if (!Array.isArray(run)) continue;
       const text = typeof run[0] === "string" ? run[0] : String(run[0] ?? "");
       if (!text) continue;
-      plain += text;
       const className = classFor(typeof styles[run[1]] === "string" ? styles[run[1]] : "");
       if (!cursorDone && cursorCol >= col && cursorCol < col + text.length) {
         const at = cursorCol - col;
-        if (at > 0) line.append(runNode(text.slice(0, at), className));
-        line.append(runNode(text[at], cx(className, "cur")));
-        if (at + 1 < text.length) line.append(runNode(text.slice(at + 1), className));
+        if (at > 0) pieces.push([text.slice(0, at), className]);
+        pieces.push([text[at], cx(className, "cur")]);
+        if (at + 1 < text.length) pieces.push([text.slice(at + 1), className]);
         cursorDone = true;
       } else {
-        line.append(runNode(text, className));
+        pieces.push([text, className]);
       }
       col += text.length;
     }
     if (!cursorDone) {
-      if (cursorCol > col) line.append(document.createTextNode(" ".repeat(Math.min(cursorCol - col, 1000))));
-      line.append(runNode(" ", "cur"));
+      if (cursorCol > col) pieces.push([" ".repeat(Math.min(cursorCol - col, 1000)), ""]);
+      pieces.push([" ", "cur"]);
     }
+    const plain = pieces.map((piece) => piece[0]).join("");
     if (RULE_LINE.test(plain)) line.classList.add("rule");
+
+    // What reads as a URL is one: a tap opens it in another tab.
+    const urls = plain.includes("://") ? window.HTMarkdown.findUrls(plain) : [];
+    if (!urls.length) {
+      for (const [text, className] of pieces) line.append(runNode(text, className));
+      return;
+    }
+    let position = 0;
+    let next = 0;
+    let anchor = null;
+    for (const [text, className] of pieces) {
+      let offset = 0;
+      while (offset < text.length) {
+        const url = urls[next];
+        const at = position + offset;
+        if (url && at >= url.start) {
+          if (!anchor) {
+            anchor = h("a", { href: url.href, target: "_blank", rel: "noopener noreferrer" });
+            line.append(anchor);
+          }
+          const take = Math.min(text.length - offset, url.end - at);
+          anchor.append(runNode(text.slice(offset, offset + take), className));
+          offset += take;
+          if (at + take >= url.end) {
+            anchor = null;
+            next += 1;
+          }
+        } else {
+          const until = url ? Math.min(text.length, url.start - position) : text.length;
+          line.append(runNode(text.slice(offset, until), className));
+          offset = until;
+        }
+      }
+      position += text.length;
+    }
+  }
+
+  function lineEl(runs, styles, cursorCol) {
+    const line = document.createElement("div");
+    line.className = "l";
+    appendRuns(line, Array.isArray(runs) ? runs : [], styles, cursorCol);
+    return line;
+  }
+
+  function lineText(runs) {
+    if (!Array.isArray(runs)) return "";
+    return runs.map((run) => (Array.isArray(run) ? String(run[0] ?? "") : "")).join("");
   }
 
   function isNearBottom(el) {
     return el.scrollHeight - el.scrollTop - el.clientHeight < 28;
   }
 
-  function renderScreen() {
-    const screen = state.screen;
-    if (!screen) return;
-    const term = $("term");
-    const lines = $("term-lines");
+  function applyScreenTheme(screen) {
     const theme = screen.theme || {};
     const root = document.documentElement.style;
     if (COLOR.test(String(theme.background || ""))) root.setProperty("--term-bg", theme.background);
     if (COLOR.test(String(theme.foreground || ""))) root.setProperty("--term-fg", theme.foreground);
+  }
 
-    const follow = state.follow || isNearBottom(term);
+  function screenCursor(screen) {
+    const cursor = screen.cursor;
+    if (!cursor || !Number.isFinite(cursor.line)) return null;
+    return { line: cursor.line, col: Math.max(0, cursor.col | 0) };
+  }
+
+  function screenLines(screen, start, end) {
     const styles = Array.isArray(screen.styles) ? screen.styles : [];
-    const cursor = screen.cursor && Number.isFinite(screen.cursor.line) ? screen.cursor : null;
+    const cursor = screenCursor(screen);
     const fragment = document.createDocumentFragment();
-    const count = Math.max(screen.lines.length, cursor ? cursor.line + 1 : 0);
-    for (let index = 0; index < count; index += 1) {
-      const line = document.createElement("div");
-      line.className = "l";
-      const runs = Array.isArray(screen.lines[index]) ? screen.lines[index] : [];
-      appendRuns(line, runs, styles, cursor && cursor.line === index ? Math.max(0, cursor.col | 0) : -1);
-      fragment.append(line);
+    for (let index = start; index < end; index += 1) {
+      fragment.append(lineEl(screen.lines[index], styles, cursor && cursor.line === index ? cursor.col : -1));
     }
-    lines.replaceChildren(fragment);
+    return fragment;
+  }
+
+  function renderScreen() {
+    const screen = state.screen;
+    if (!screen) return;
+    const term = $("term");
+    applyScreenTheme(screen);
+    const follow = state.follow || isNearBottom(term);
+    const cursor = screenCursor(screen);
+    const count = Math.max(screen.lines.length, cursor ? cursor.line + 1 : 0);
+    $("term-lines").replaceChildren(screenLines(screen, 0, count));
     if (follow) {
       term.scrollTop = term.scrollHeight;
       state.follow = true;
@@ -1084,12 +1320,426 @@
   }
 
   function updateLiveButton() {
-    $("live-btn").hidden = !state.screen || !$("term-empty").hidden || state.follow;
+    const chatView = state.shownView === "chat";
+    const ready = chatView ? !!state.chat : !!state.screen;
+    const following = chatView ? state.followChat : state.follow;
+    $("live-btn").hidden = !ready || !$("term-empty").hidden || following;
   }
 
   function applyTermPrefs() {
     $("term").classList.toggle("nowrap", !prefs.wrap);
-    document.documentElement.style.setProperty("--term-font", `${prefs.fontSize}px`);
+    const root = document.documentElement.style;
+    root.setProperty("--term-font", `${prefs.fontSize}px`);
+    root.setProperty("--chat-font", `${prefs.chatFontSize}px`);
+  }
+
+  // ------------------------------------------------------------------ question dock
+
+  // A permission request or a question exists only as what the TUI drew:
+  // the conversation view borrows that piece of the screen for as long as
+  // the pane waits, and the keys under it answer.
+  const ASK_MAX_LINES = 30;
+
+  /** The screen's last block of lines: the dialog a waiting TUI draws at
+   * the bottom, cut at the separator (or the blank gap) above it. */
+  function askRange(screen) {
+    const lines = screen.lines;
+    let end = lines.length;
+    while (end > 0 && !lineText(lines[end - 1]).trim()) end -= 1;
+    let start = end;
+    let blanks = 0;
+    while (start > 0 && end - start < ASK_MAX_LINES) {
+      const text = lineText(lines[start - 1]);
+      if (!text.trim()) {
+        blanks += 1;
+        if (blanks >= 2 && end - start >= 4) break;
+      } else {
+        blanks = 0;
+        if (RULE_LINE.test(text) && end - start >= 3) {
+          // A box's top edge is part of it; a separator is not.
+          if (/[╭┌]/.test(text)) start -= 1;
+          break;
+        }
+      }
+      start -= 1;
+    }
+    while (start < end && !lineText(lines[start]).trim()) start += 1;
+    return { start, end };
+  }
+
+  function renderAsk(found, show) {
+    const visible = show && !!state.screen;
+    $("ask").hidden = !visible;
+    if (!visible) {
+      state.askKey = null;
+      return;
+    }
+    $("ask-status").replaceWith(Object.assign(statusEl(paneStatus(found.session, found.pane)), { id: "ask-status" }));
+    renderAskScreen();
+  }
+
+  function renderAskScreen() {
+    const screen = state.screen;
+    const found = findPane(state.paneId);
+    if (!screen || !found) return;
+    applyScreenTheme(screen);
+    const box = $("ask-screen");
+    const { start, end } = askRange(screen);
+    // A new question starts at its options; one being read stays put.
+    const key = `${found.pane.paneId}:${found.pane.activitySince}`;
+    const stick = key !== state.askKey || isNearBottom(box);
+    box.replaceChildren(screenLines(screen, start, end));
+    if (stick) box.scrollTop = box.scrollHeight;
+    state.askKey = key;
+  }
+
+  function renderBusy(found, show) {
+    const activity = show ? found.pane.activity : null;
+    const visible = activity === "working" || activity === "starting";
+    $("busy").hidden = !visible;
+    if (!visible) return;
+    const status = Object.assign(statusEl(paneStatus(found.session, found.pane)), { id: "busy-status" });
+    const since = found.pane.activitySince;
+    if (Number.isFinite(since) && since > 0) {
+      status.append(h("span", { class: "ago", "data-since": String(since), text: ago(since) }));
+    }
+    $("busy-status").replaceWith(status);
+    $("busy-stop").hidden = activity !== "working";
+  }
+
+  // ------------------------------------------------------------------ conversation
+
+  // The agent's transcript instead of its terminal: what each side wrote as
+  // text that wraps at this screen's width (Markdown rendered, see
+  // markdown.js), and each run of tool calls folded into one line.
+
+  /** key → { sig, el }: a message already drawn is kept, not drawn again. */
+  const chatNodes = new Map();
+  let chatNote = null;
+  let pendingSeq = 0;
+  /** An old message taller than this is folded when it is first drawn. */
+  const FOLD_OVER_PX = 560;
+
+  function resetChat() {
+    state.chat = null;
+    state.pending = [];
+    state.followChat = true;
+    state.shownView = null;
+    state.viewPicked = null;
+    state.askKey = null;
+    state.openGroups.clear();
+    state.unfolded.clear();
+    chatNodes.clear();
+    $("chat-items").replaceChildren();
+  }
+
+  const squash = (text) => String(text).replace(/\s+/g, " ").trim();
+
+  /** A message sent from here shows at once; the transcript catches up. */
+  function addPending(text) {
+    const items = state.chat ? state.chat.items : [];
+    const last = items[items.length - 1];
+    state.pending.push({ id: (pendingSeq += 1), text, at: Date.now(), after: last ? last.id : null });
+  }
+
+  /** Drops the pending messages the transcript now has, and the ones that
+   * will never show up there. A busy agent queues what it is sent, so a
+   * message waits much longer while it works. */
+  function settlePending(working) {
+    if (!state.pending.length) return;
+    const items = state.chat ? state.chat.items : [];
+    const now = Date.now();
+    state.pending = state.pending.filter((pending) => {
+      if (now - pending.at > (working ? 15 * 60000 : 45000)) return false;
+      const wanted = squash(pending.text);
+      const from = pending.after ? items.findIndex((item) => item.id === pending.after) + 1 : 0;
+      for (let index = from; index < items.length; index += 1) {
+        const item = items[index];
+        if (item.kind !== "user") continue;
+        const got = squash(item.text);
+        if (got === wanted || (wanted.length > 40 && got.startsWith(wanted.slice(0, 200)))) return false;
+      }
+      return true;
+    });
+  }
+
+  /**
+   * The items as what is drawn: one entry per message, one per run of tool
+   * calls, and a card for what a call published. `old` marks what came
+   * before the last thing the user said.
+   */
+  function chatEntries(items, working) {
+    const entries = [];
+    let group = null;
+    let lastUser = -1;
+    for (const item of items) {
+      if (item.kind === "tool") {
+        if (item.link && window.HTMarkdown.safeHref(item.link.url)) {
+          group = null;
+          entries.push({ key: `a:${item.id}`, type: "artifact", item });
+          continue;
+        }
+        if (!group) {
+          group = { key: `t:${item.id}`, type: "tools", items: [], live: false };
+          entries.push(group);
+        }
+        group.items.push(item);
+        continue;
+      }
+      group = null;
+      if (item.kind === "user") lastUser = entries.length;
+      entries.push({ key: `m:${item.id}`, type: item.kind === "user" ? "user" : "assistant", item });
+    }
+    for (const pending of state.pending) {
+      lastUser = entries.length;
+      entries.push({ key: `p:${pending.id}`, type: "user", item: pending, pending: true });
+    }
+    entries.forEach((entry, index) => {
+      entry.old = index < lastUser;
+    });
+    const last = entries[entries.length - 1];
+    if (working && last && last.type === "tools") last.live = true;
+    return entries;
+  }
+
+  function entrySignature(entry) {
+    if (entry.type === "tools") {
+      const calls = entry.items.map((item) => `${item.id}:${item.state}:${item.detail.length}`).join(",");
+      return `t|${entry.live ? 1 : 0}|${state.openGroups.has(entry.key) ? 1 : 0}|${calls}`;
+    }
+    if (entry.type === "artifact") return `a|${entry.item.link.url}|${entry.item.link.title}`;
+    return `${entry.type}|${entry.pending ? 1 : 0}|${entry.item.text}`;
+  }
+
+  function toolState(item, running) {
+    const kind = item.state === "error" ? "error" : item.state === "ok" ? "ok" : running ? "running" : "none";
+    return h(
+      "span",
+      { class: `act-state is-${kind}`, "aria-hidden": "true" },
+      kind === "ok" ? icon("check") : kind === "error" ? icon("x") : null,
+    );
+  }
+
+  function toolRow(item, running) {
+    return h(
+      "div",
+      { class: cx("act", item.state === "error" && "is-error") },
+      toolState(item, running),
+      h("span", { class: "act-name", text: item.name }),
+      item.detail ? h("span", { class: "act-detail", text: item.detail }) : null,
+    );
+  }
+
+  function toolGroup(entry) {
+    const items = entry.items;
+    const last = items[items.length - 1];
+    if (items.length === 1) {
+      return h("div", { class: cx("acts acts-one", entry.live && "is-live") }, toolRow(last, entry.live));
+    }
+    const open = state.openGroups.has(entry.key);
+    const counts = new Map();
+    for (const item of items) counts.set(item.name, (counts.get(item.name) || 0) + 1);
+    const names = Array.from(counts, ([name, count]) => (count > 1 ? `${name} ×${count}` : name));
+    const summary = names.slice(0, 3).join(" · ") + (names.length > 3 ? ` +${names.length - 3}` : "");
+    const failed = items.filter((item) => item.state === "error").length;
+    const head = h(
+      "button",
+      {
+        class: "acts-head",
+        type: "button",
+        "aria-expanded": String(open),
+        onclick: () => {
+          if (open) state.openGroups.delete(entry.key);
+          else state.openGroups.add(entry.key);
+          // Opening a group is reading it: the view stops chasing the end.
+          state.followChat = false;
+          renderChat(findPane(state.paneId));
+        },
+      },
+      // The run ends as its last call did; one that failed on the way and
+      // was got around is a count, not the verdict.
+      toolState({ state: entry.live ? "running" : last.state }, entry.live),
+      h("span", { class: "acts-title", text: t("actions", items.length) }),
+      // While it works, the line says what it is doing right now.
+      h("span", { class: "acts-sub", text: entry.live ? [last.name, last.detail].filter(Boolean).join(" · ") : summary }),
+      failed && !entry.live ? h("span", { class: "acts-fail", text: t("failed", failed) }) : null,
+      icon("chevron"),
+    );
+    return h(
+      "div",
+      { class: cx("acts", open && "is-open", entry.live && "is-live") },
+      head,
+      open
+        ? h(
+            "ul",
+            { class: "acts-list" },
+            items.map((item, index) => h("li", null, toolRow(item, entry.live && index === items.length - 1))),
+          )
+        : null,
+    );
+  }
+
+  /** What a tool call published: one tap opens it in another tab, the other
+   * copies its address. */
+  function artifactCard(item) {
+    const url = window.HTMarkdown.safeHref(item.link.url);
+    let host = "";
+    try {
+      host = new URL(url).host;
+    } catch (error) {
+      host = "";
+    }
+    return h(
+      "div",
+      { class: "artifact" },
+      h(
+        "div",
+        { class: "artifact-head" },
+        h("span", { class: "artifact-icon" }, icon("sparkle")),
+        h(
+          "div",
+          { class: "artifact-titles" },
+          h("div", { class: "artifact-title", text: item.link.title || t("artifact") }),
+          h("div", { class: "artifact-sub", text: [t("artifact"), host].filter(Boolean).join(" · ") }),
+        ),
+      ),
+      h(
+        "div",
+        { class: "artifact-actions" },
+        h(
+          "a",
+          { class: "btn btn-primary btn-sm", href: url, target: "_blank", rel: "noopener noreferrer" },
+          icon("external"),
+          t("openLink"),
+        ),
+        h(
+          "button",
+          {
+            class: "btn btn-sm",
+            type: "button",
+            onclick: async () => {
+              if (await copyText(url)) toast(t("linkCopied"));
+              else toast(t("copyFailed"), { kind: "error" });
+            },
+          },
+          icon("copy"),
+          t("copyLink"),
+        ),
+      ),
+    );
+  }
+
+  function buildEntry(entry) {
+    if (entry.type === "tools") return toolGroup(entry);
+    if (entry.type === "artifact") return artifactCard(entry.item);
+    if (entry.type === "user") {
+      return h(
+        "div",
+        { class: cx("msg msg-user", entry.pending && "is-pending") },
+        h("div", { class: "msg-body" }, window.HTMarkdown.renderText(entry.item.text, document)),
+        entry.pending ? h("span", { class: "msg-note", text: t("sending") }) : null,
+      );
+    }
+    return h(
+      "div",
+      { class: "msg msg-ai" },
+      h("div", { class: "msg-body" }, window.HTMarkdown.render(entry.item.text, document, { copyLabel: t("copy") })),
+    );
+  }
+
+  /** Long messages from before the last turn fold to their first lines:
+   * history is skimmed, the answer in progress is read. */
+  function foldOld(fresh) {
+    // Every read before any write: one layout for the lot.
+    const tall = fresh.filter(({ el }) => {
+      const body = el.querySelector(".msg-body");
+      return body && body.scrollHeight > FOLD_OVER_PX;
+    });
+    for (const { el, key } of tall) {
+      el.classList.add("is-folded");
+      el.append(
+        h("button", {
+          class: "msg-more",
+          type: "button",
+          text: t("showAll"),
+          onclick: (event) => {
+            state.unfolded.add(key);
+            state.followChat = false;
+            el.classList.remove("is-folded");
+            event.currentTarget.remove();
+          },
+        }),
+      );
+    }
+  }
+
+  function syncChildren(parent, nodes) {
+    const keep = new Set(nodes);
+    for (const child of Array.from(parent.children)) if (!keep.has(child)) child.remove();
+    nodes.forEach((node, index) => {
+      if (parent.children[index] !== node) parent.insertBefore(node, parent.children[index] || null);
+    });
+  }
+
+  function renderChat(found) {
+    const chat = state.chat;
+    if (!chat) return;
+    const scroller = $("chat");
+    const working = !!found && found.session.state === "live" && found.pane.activity === "working";
+    const entries = chatEntries(chat.items, working);
+    const follow = state.followChat || isNearBottom(scroller);
+
+    const nodes = [];
+    const fresh = [];
+    const keys = new Set();
+    if (chat.truncated) {
+      if (!chatNote) chatNote = h("p", { class: "chat-note", text: t("chatTruncated") });
+      nodes.push(chatNote);
+    }
+    for (const entry of entries) {
+      const sig = entrySignature(entry);
+      let node = chatNodes.get(entry.key);
+      if (!node || node.sig !== sig) {
+        node = { sig, el: buildEntry(entry) };
+        chatNodes.set(entry.key, node);
+        const message = entry.type === "user" || entry.type === "assistant";
+        if (message && entry.old && !state.unfolded.has(entry.key)) fresh.push({ el: node.el, key: entry.key });
+      }
+      keys.add(entry.key);
+      nodes.push(node.el);
+    }
+    for (const key of Array.from(chatNodes.keys())) if (!keys.has(key)) chatNodes.delete(key);
+
+    syncChildren($("chat-items"), nodes);
+    if (fresh.length) foldOld(fresh);
+    if (follow) {
+      scroller.scrollTop = scroller.scrollHeight;
+      state.followChat = true;
+    }
+    updateLiveButton();
+  }
+
+  async function copyText(text) {
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch (error) {
+      // Refused or missing: the old way below.
+    }
+    const area = h("textarea", { class: "clip", readonly: true, "aria-hidden": "true" });
+    area.value = text;
+    document.body.append(area);
+    area.select();
+    let copied = false;
+    try {
+      copied = document.execCommand("copy");
+    } catch (error) {
+      copied = false;
+    }
+    area.remove();
+    return copied;
   }
 
   // ------------------------------------------------------------------ composer
@@ -1147,6 +1797,17 @@
       state.drafts.delete(paneId);
       autosize();
       state.follow = true;
+      if (state.shownView === "chat") {
+        // The terminal would show the text typed; the conversation only has
+        // it once the agent takes it, so it is shown here until then.
+        if (prefs.submit) {
+          addPending(text);
+          state.followChat = true;
+          renderTerminal();
+        } else {
+          toast(t("pasted"));
+        }
+      }
     }
   }
 
@@ -1348,21 +2009,27 @@
     $("menu-scrim").hidden = false;
   }
 
+  /** Steps the size of whichever view is up: each keeps its own. */
   function fontStepper() {
-    const output = h("output", { text: String(prefs.fontSize) });
+    const chatView = state.shownView === "chat";
+    const key = chatView ? "chatFontSize" : "fontSize";
+    const output = h("output", { text: String(prefs[key]) });
     const step = (delta) => {
-      prefs.fontSize = clamp(prefs.fontSize + delta, FONT_MIN, FONT_MAX);
-      storage.set("ht.remote.fontSize", prefs.fontSize);
-      output.textContent = String(prefs.fontSize);
-      const follow = state.follow;
+      prefs[key] = chatView
+        ? clamp(prefs[key] + delta, CHAT_FONT_MIN, CHAT_FONT_MAX)
+        : clamp(prefs[key] + delta, FONT_MIN, FONT_MAX);
+      storage.set(`ht.remote.${key}`, prefs[key]);
+      output.textContent = String(prefs[key]);
+      const scroller = $(chatView ? "chat" : "term");
+      const follow = chatView ? state.followChat : state.follow;
       applyTermPrefs();
-      if (follow) $("term").scrollTop = $("term").scrollHeight;
+      if (follow) scroller.scrollTop = scroller.scrollHeight;
     };
     return h(
       "div",
       { class: "menu-row" },
       icon("text"),
-      h("span", { class: "menu-row-label", text: t("fontSize") }),
+      h("span", { class: "menu-row-label", text: t(chatView ? "textSize" : "fontSize") }),
       h(
         "span",
         { class: "stepper" },
@@ -1398,17 +2065,20 @@
         },
       },
       { separator: true },
-      {
-        icon: "wrap",
-        label: t("wrap"),
-        checked: prefs.wrap,
-        run: () => {
-          prefs.wrap = !prefs.wrap;
-          storage.set("ht.remote.wrap", prefs.wrap);
-          applyTermPrefs();
-          if (state.follow) $("term").scrollTop = $("term").scrollHeight;
-        },
-      },
+      // Text in the conversation always wraps; only the terminal has a say.
+      state.shownView === "chat"
+        ? null
+        : {
+            icon: "wrap",
+            label: t("wrap"),
+            checked: prefs.wrap,
+            run: () => {
+              prefs.wrap = !prefs.wrap;
+              storage.set("ht.remote.wrap", prefs.wrap);
+              applyTermPrefs();
+              if (state.follow) $("term").scrollTop = $("term").scrollHeight;
+            },
+          },
       { element: fontStepper() },
     ]);
   }
@@ -1518,6 +2188,7 @@
     state.screen = null;
     state.paneId = null;
     state.waiting = new Map();
+    resetChat();
     updateTitle();
     show("pair");
     pairError(message);
@@ -1581,9 +2252,10 @@
     root.setProperty("--app-top", `${Math.round(top)}px`);
     const keyboard = window.innerHeight - height > 120 || document.activeElement === input();
     $("app").classList.toggle("kb-open", keyboard);
-    if (state.view === "terminal" && state.follow) {
-      const term = $("term");
-      term.scrollTop = term.scrollHeight;
+    if (state.view === "terminal") {
+      const chatView = state.shownView === "chat";
+      const scroller = $(chatView ? "chat" : "term");
+      if (chatView ? state.followChat : state.follow) scroller.scrollTop = scroller.scrollHeight;
     }
   }
 
@@ -1603,6 +2275,9 @@
     setIcon($("enter-toggle"), "enter");
     setIcon($("mic-btn"), "mic");
     setIcon($("send-btn"), "send");
+    setIcon($("view-chat"), "chat");
+    setIcon($("view-term"), "terminal");
+    $("busy-stop").replaceChildren(icon("stop"), h("span", { text: t("stop") }));
     $("live-btn").replaceChildren(icon("down"), h("span", { text: t("live") }));
     input().placeholder = micSupported ? t("placeholder") : t("placeholderNoMic");
     $("mic-btn").hidden = !micSupported;
@@ -1639,9 +2314,56 @@
     term.addEventListener("click", () => {
       if (document.activeElement === input() && !window.getSelection().toString()) input().blur();
     });
+
+    const chat = $("chat");
+    let lastChatTop = 0;
+    chat.addEventListener(
+      "scroll",
+      () => {
+        if (isNearBottom(chat)) state.followChat = true;
+        else if (chat.scrollTop < lastChatTop - 1) state.followChat = false;
+        lastChatTop = chat.scrollTop;
+        updateLiveButton();
+      },
+      { passive: true },
+    );
+    if (typeof window.ResizeObserver === "function") {
+      new ResizeObserver(() => {
+        if (state.followChat) chat.scrollTop = chat.scrollHeight;
+      }).observe(chat);
+    }
+    chat.addEventListener("click", async (event) => {
+      const target = event.target instanceof Element ? event.target : null;
+      const copy = target && target.closest("[data-copy-code]");
+      if (copy) {
+        const block = copy.closest(".md-code");
+        const code = block && block.querySelector("pre");
+        if (code && (await copyText(code.textContent || ""))) {
+          copy.textContent = t("copied");
+          setTimeout(() => {
+            copy.textContent = t("copy");
+          }, 1600);
+        } else {
+          toast(t("copyFailed"), { kind: "error" });
+        }
+        return;
+      }
+      if (target && target.closest("a, button")) return;
+      if (document.activeElement === input() && !window.getSelection().toString()) input().blur();
+    });
+
+    $("view-chat").addEventListener("click", () => setViewPref("chat"));
+    $("view-term").addEventListener("click", () => setViewPref("term"));
+    $("ask-open").addEventListener("click", () => setViewPref("term"));
+    $("busy-stop").addEventListener("pointerdown", keepFocus);
+    $("busy-stop").addEventListener("click", () => sendKey("escape"));
+
     $("live-btn").addEventListener("click", () => {
-      state.follow = true;
-      term.scrollTop = term.scrollHeight;
+      const chatView = state.shownView === "chat";
+      const scroller = chatView ? chat : term;
+      if (chatView) state.followChat = true;
+      else state.follow = true;
+      scroller.scrollTop = scroller.scrollHeight;
       updateLiveButton();
     });
 
