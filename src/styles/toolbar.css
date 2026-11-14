@@ -166,11 +166,42 @@
   text-transform: uppercase;
 }
 
+.agent-toolbar__status-menu-group + .agent-toolbar__status-menu-group {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+/* The session: a label over its terminals, not something to click. */
+.agent-toolbar__status-menu-session {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 5px 8px 3px;
+}
+
+.agent-toolbar__status-menu-session .agent-toolbar__status-menu-title {
+  flex: 1;
+}
+
+.agent-toolbar__status-menu-project {
+  flex: none;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-size: var(--font-xs);
+}
+
+/* Its terminals, indented under it. */
 .agent-toolbar__status-menu .agent-toolbar__status-menu-item {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 7px 8px;
+  margin-left: 12px;
+  width: calc(100% - 12px);
+  padding: 6px 8px;
   border-left: 2px solid transparent;
 }
 
@@ -207,24 +238,22 @@
 .agent-toolbar__status-menu-where {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   min-width: 0;
   color: var(--text-secondary);
   font-size: var(--font-xs);
 }
 
-.agent-toolbar__status-menu-project {
+.agent-toolbar__status-menu-pane {
   flex: none;
-  max-width: 50%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  color: var(--text-primary);
+  font-family: var(--font-mono);
   font-weight: 600;
 }
 
-.agent-toolbar__status-menu-sep,
 .agent-toolbar__status-menu-folder-icon {
   flex: none;
+  margin-left: 2px;
   color: var(--text-muted);
 }
 
@@ -250,14 +279,4 @@
 
 .agent-toolbar__status-menu--done .agent-toolbar__status-menu-detail {
   color: var(--status-done);
-}
-
-.agent-toolbar__status-menu-pane {
-  flex: none;
-  padding: 1px 6px;
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-sm);
-  color: var(--text-secondary);
-  font-family: var(--font-mono);
-  font-size: var(--font-xs);
 }

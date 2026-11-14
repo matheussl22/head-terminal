@@ -20,6 +20,20 @@ interface AgentToolbarProps {
   onOpenSettings: () => void;
 }
 
+/** The terminals under their session, sessions in sidebar order. */
+function groupBySession(panes: PaneInTone[]): PaneInTone[][] {
+  const groups = new Map<string, PaneInTone[]>();
+  for (const pane of panes) {
+    const group = groups.get(pane.sessionId);
+    if (group) {
+      group.push(pane);
+    } else {
+      groups.set(pane.sessionId, [pane]);
+    }
+  }
+  return [...groups.values()];
+}
+
 /**
  * A status chip that takes you to the terminals in that state — the way to
  * answer "who is waiting for me?" with ten terminals over five sessions. With
@@ -124,51 +138,50 @@ function StatusJumpChip({
           onKeyDown={onMenuKeyDown}
         >
           <div className="agent-toolbar__status-menu-header">{label}</div>
-          {menu.panes.map((pane) => {
-            const current = pane.paneId === menu.activePaneId;
-            return (
-              <button
-                key={pane.paneId}
-                type="button"
-                role="menuitem"
-                className={
-                  current
-                    ? "agent-toolbar__status-menu-item agent-toolbar__status-menu-item--current"
-                    : "agent-toolbar__status-menu-item"
-                }
-                aria-current={current || undefined}
-                onClick={() => {
-                  close();
-                  revealPane(pane.paneId);
-                }}
-              >
-                <StatusDot tone={tone} title={null} />
-                <span className="agent-toolbar__status-menu-text">
-                  <span className="agent-toolbar__status-menu-title">{pane.sessionTitle}</span>
-                  <span className="agent-toolbar__status-menu-where" title={pane.cwd}>
-                    {pane.projectName && (
-                      <>
-                        <span className="agent-toolbar__status-menu-project">
-                          {pane.projectName}
-                        </span>
-                        <span className="agent-toolbar__status-menu-sep" aria-hidden>
-                          ›
-                        </span>
-                      </>
-                    )}
-                    <IconFolder size={11} className="agent-toolbar__status-menu-folder-icon" />
-                    <span className="agent-toolbar__status-menu-folder">
-                      {basenamePath(pane.cwd, pane.cwd)}
-                    </span>
+          {groupBySession(menu.panes).map((group) => (
+            <div key={group[0].sessionId} className="agent-toolbar__status-menu-group" role="group">
+              <div className="agent-toolbar__status-menu-session">
+                <span className="agent-toolbar__status-menu-title">{group[0].sessionTitle}</span>
+                {group[0].projectName && (
+                  <span className="agent-toolbar__status-menu-project">
+                    {group[0].projectName}
                   </span>
-                  <span className="agent-toolbar__status-menu-detail">{pane.statusLine}</span>
-                </span>
-                {pane.paneLabel && (
-                  <span className="agent-toolbar__status-menu-pane">{pane.paneLabel}</span>
                 )}
-              </button>
-            );
-          })}
+              </div>
+              {group.map((pane) => {
+                const current = pane.paneId === menu.activePaneId;
+                return (
+                  <button
+                    key={pane.paneId}
+                    type="button"
+                    role="menuitem"
+                    className={
+                      current
+                        ? "agent-toolbar__status-menu-item agent-toolbar__status-menu-item--current"
+                        : "agent-toolbar__status-menu-item"
+                    }
+                    aria-current={current || undefined}
+                    onClick={() => {
+                      close();
+                      revealPane(pane.paneId);
+                    }}
+                  >
+                    <StatusDot tone={tone} title={null} />
+                    <span className="agent-toolbar__status-menu-text">
+                      <span className="agent-toolbar__status-menu-where" title={pane.cwd}>
+                        <span className="agent-toolbar__status-menu-pane">{pane.paneLabel}</span>
+                        <IconFolder size={11} className="agent-toolbar__status-menu-folder-icon" />
+                        <span className="agent-toolbar__status-menu-folder">
+                          {basenamePath(pane.cwd, pane.cwd)}
+                        </span>
+                      </span>
+                      <span className="agent-toolbar__status-menu-detail">{pane.statusLine}</span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          ))}
         </div>
       )}
     </div>

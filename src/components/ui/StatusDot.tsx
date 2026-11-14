@@ -74,8 +74,8 @@ export interface PaneInTone {
   sessionId: string;
   paneId: string;
   sessionTitle: string;
-  /** "cc2" when the session has more than one terminal, else null. */
-  paneLabel: string | null;
+  /** "cc2": the agent and the pane's place in the session, as its header says. */
+  paneLabel: string;
   /** "Running for 3m", "Waiting for you: approval (Bash) · 2m". */
   statusLine: string;
   /** Where the terminal runs: its own folder, else the session's. */
@@ -101,7 +101,7 @@ export function findPanesInTone(tone: PaneStatusTone): PaneInTone[] {
           sessionId: session.id,
           paneId,
           sessionTitle: session.title,
-          paneLabel: paneIds.length > 1 ? paneShortLabel(session.agentProfileId, index) : null,
+          paneLabel: paneShortLabel(session.agentProfileId, index),
           statusLine: paneStatusLine(state.paneRuntime[paneId]),
           cwd: resolvePaneCwd(session, paneId),
           projectName: state.projectsEnabled
