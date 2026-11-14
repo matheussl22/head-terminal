@@ -83,7 +83,7 @@ export const TICKING_TONES: ReadonlySet<PaneStatusTone> = new Set([
 
 export type PaneStatusRuntime = Pick<
   PaneRuntime,
-  "activity" | "activitySince" | "blockedReason" | "blockedDetail" | "doneAt" | "agentExitCode"
+  "activity" | "activitySince" | "blockedReason" | "blockedDetail" | "blockedText" | "doneAt" | "agentExitCode"
 >;
 
 export interface PaneStatusView {

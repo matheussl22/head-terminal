@@ -22,6 +22,9 @@ export interface AgentHookEvent {
   agentType?: string;
   /** StopFailure: rate_limit, overloaded, authentication_failed… */
   error?: string;
+  /** PermissionRequest / Elicitation: what exactly is asked, in words a
+   * person reads — the question, the command, the file, the URL. */
+  prompt?: string;
   /** Claude's `session_id`: the conversation the event belongs to. The pane
    * id says which pane's settings file the session was started with; a
    * session dispatched from the agent view can still carry another pane's

@@ -28,3 +28,6 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Native module build output (scripts/build-native.mjs).
+native/*/build

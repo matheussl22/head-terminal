@@ -34,6 +34,8 @@ export interface AgentHookEventPayload {
   toolName?: string;
   agentType?: string;
   error?: string;
+  /** What exactly is asked: the question, the command, the file. */
+  prompt?: string;
   sessionId?: string;
   receivedAt: number;
 }
@@ -372,6 +374,15 @@ export interface NotificationTarget {
   paneId?: string;
 }
 
+/** How the app icon asks for the user with the window in the background:
+ * the Dock icon bounces once or until the app is in front (macOS), the
+ * taskbar button flashes briefly or until the window is focused. */
+export type AttentionMode = "once" | "until-focus";
+
+/** Whether the system lets the app show notifications. "unknown" where the
+ * system cannot tell (Windows, Linux, or the check failed). */
+export type NotificationPermission = "granted" | "denied" | "not-determined" | "unknown";
+
 export interface NotificationInput {
   title: string;
   body: string;
@@ -564,6 +575,13 @@ export interface HeadTerminalApi {
   };
   notifications: {
     show(input: NotificationInput): Promise<void>;
+    /** Nothing while the window is focused. */
+    requestAttention(mode: AttentionMode): Promise<void>;
+    getPermission(): Promise<NotificationPermission>;
+    /** macOS asks the user the first time; afterwards it only answers. */
+    requestPermission(): Promise<NotificationPermission>;
+    /** The system's notification settings; false where there are none. */
+    openSettings(): Promise<boolean>;
     onActivated(callback: (target: NotificationTarget) => void): Unsubscribe;
   };
   agentHooks: {

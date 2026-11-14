@@ -206,6 +206,11 @@ const api: HeadTerminalApi = {
   },
   notifications: {
     show: (input) => ipcRenderer.invoke(IPC_CHANNELS.notifications.show, input),
+    requestAttention: (mode) =>
+      ipcRenderer.invoke(IPC_CHANNELS.notifications.requestAttention, mode),
+    getPermission: () => ipcRenderer.invoke(IPC_CHANNELS.notifications.getPermission),
+    requestPermission: () => ipcRenderer.invoke(IPC_CHANNELS.notifications.requestPermission),
+    openSettings: () => ipcRenderer.invoke(IPC_CHANNELS.notifications.openSettings),
     onActivated: (callback) =>
       subscribe(IPC_CHANNELS.notifications.activated, callback),
   },

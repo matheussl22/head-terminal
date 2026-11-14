@@ -92,7 +92,7 @@ interface Resolved {
 }
 
 function sameBlock(a: PaneBlock | undefined, b: PaneBlock | undefined): boolean {
-  return a?.reason === b?.reason && a?.detail === b?.detail;
+  return a?.reason === b?.reason && a?.detail === b?.detail && a?.text === b?.text;
 }
 
 /**
@@ -595,7 +595,8 @@ export class ActivityDetector {
       hookBlock?.reason ??
       "approval";
     const detail = hookBlock?.detail ?? screenBlock?.detail;
-    return detail ? { reason, detail } : { reason };
+    const text = hookBlock?.text;
+    return { reason, ...(detail ? { detail } : {}), ...(text ? { text } : {}) };
   }
 
   /** Something the agent (or shell) itself shows says it is up. */

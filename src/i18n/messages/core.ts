@@ -149,7 +149,6 @@ const ptBR = {
   notifications: {
     error: (session: string) => `${session} encontrou um erro`,
     agentFallback: (session: string) => `${session}: o agent caiu — shell ativo`,
-    waiting: (session: string, reason: string) => `${session}: ${reason}`,
     done: (who: string) => `${who} concluiu`,
   },
   mcp: {
@@ -352,7 +351,6 @@ const en: typeof ptBR = {
   notifications: {
     error: (session) => `${session} hit an error`,
     agentFallback: (session) => `${session}: the agent crashed — shell active`,
-    waiting: (session, reason) => `${session}: ${reason}`,
     done: (who) => `${who} finished`,
   },
   mcp: {

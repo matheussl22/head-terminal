@@ -638,6 +638,7 @@ export function classifyHookEvent(event: AgentHookEvent): HookSignal {
         block: {
           reason: event.toolName && QUESTION_TOOLS.has(event.toolName) ? "question" : "approval",
           detail: formatToolDetail(event.toolName),
+          ...(event.prompt ? { text: event.prompt } : {}),
         },
       };
     case "Notification":
@@ -656,7 +657,10 @@ export function classifyHookEvent(event: AgentHookEvent): HookSignal {
           return { kind: "ignore" };
       }
     case "Elicitation":
-      return { kind: "blocked", block: { reason: "question" } };
+      return {
+        kind: "blocked",
+        block: { reason: "question", ...(event.prompt ? { text: event.prompt } : {}) },
+      };
     case "ElicitationResult":
     case "UserPromptSubmit":
     case "PreToolUse":

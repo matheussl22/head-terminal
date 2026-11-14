@@ -37,6 +37,39 @@ const ptBR = {
   hibernateOff: "Nunca",
   hibernateMinutes: (minutes: number) =>
     minutes < 60 ? `Após ${minutes} min` : `Após ${minutes / 60} h`,
+  notifications: "Notificações",
+  notificationsDescription:
+    "O que o app avisa sobre os terminais que você não está olhando — avisos do sistema e o ícone do app",
+  notifyEnabled: "Notificações",
+  notifyEnabledHint: "Desligue para silenciar tudo abaixo — avisos e ícone. Suas escolhas ficam guardadas",
+  notifyWaiting: "Quando um terminal precisa de você",
+  notifyWaitingHint: "Pede aprovação, faz uma pergunta ou espera uma confirmação",
+  notifyDone: "Quando um terminal conclui",
+  notifyDoneHint: "Só com o app em segundo plano",
+  notifyErrors: "Quando algo falha",
+  notifyErrorsHint: "Um erro no terminal, ou o agent caiu",
+  notifySound: "Som",
+  notifySoundHint: "Toca o som de aviso do sistema",
+  notifyAttention: "Chamar atenção no ícone",
+  notifyAttentionHintMac:
+    "O ícone no Dock pula quando um terminal precisa de você ou falha, com o app em segundo plano",
+  notifyAttentionHintOther:
+    "O botão na barra de tarefas pisca quando um terminal precisa de você ou falha, com o app em segundo plano",
+  notifyAttentionOff: "Não",
+  notifyAttentionOnce: "Uma vez",
+  notifyAttentionUntilFocus: "Até eu voltar",
+  notifyTest: "Testar",
+  notifyTestHint: (seconds: number) =>
+    `Chega em ${seconds} s: vá para outro app para ver como um aviso de verdade. Sem aviso? Libere o Head Terminal nas notificações do sistema`,
+  notifyTestButton: "Enviar teste",
+  notifyTestCountdown: (seconds: number) => `Em ${seconds} s…`,
+  notifyTestBody: "Notificações funcionando",
+  notifyPermissionDenied:
+    "O macOS está bloqueando as notificações do Head Terminal. Ligue em Ajustes do Sistema › Notificações › Head Terminal.",
+  notifyPermissionAsk: "O macOS ainda não perguntou se o Head Terminal pode mostrar notificações.",
+  notifyPermissionAllow: "Permitir notificações",
+  notifyPermissionOpen: "Abrir Ajustes do Sistema",
+  notifySystemSettings: "Ajustes do sistema",
   phone: "Celular",
   phoneDescription:
     "Controle as sessões pelo navegador do celular, na sua rede local. Nada sai da sua rede.",
@@ -198,6 +231,39 @@ const en: typeof ptBR = {
   hibernateOff: "Never",
   hibernateMinutes: (minutes) =>
     minutes < 60 ? `After ${minutes} min` : `After ${minutes / 60} h`,
+  notifications: "Notifications",
+  notificationsDescription:
+    "What the app tells you about the terminals you're not looking at — system notifications and the app icon",
+  notifyEnabled: "Notifications",
+  notifyEnabledHint: "Turn off to silence everything below — notifications and the icon. Your choices are kept",
+  notifyWaiting: "When a terminal needs you",
+  notifyWaitingHint: "It asks for approval, asks a question or waits for a confirmation",
+  notifyDone: "When a terminal finishes",
+  notifyDoneHint: "Only while the app is in the background",
+  notifyErrors: "When something fails",
+  notifyErrorsHint: "An error in the terminal, or the agent crashed",
+  notifySound: "Sound",
+  notifySoundHint: "Plays the system notification sound",
+  notifyAttention: "Draw attention on the icon",
+  notifyAttentionHintMac:
+    "The Dock icon bounces when a terminal needs you or fails while the app is in the background",
+  notifyAttentionHintOther:
+    "The taskbar button flashes when a terminal needs you or fails while the app is in the background",
+  notifyAttentionOff: "Off",
+  notifyAttentionOnce: "Once",
+  notifyAttentionUntilFocus: "Until I come back",
+  notifyTest: "Test",
+  notifyTestHint: (seconds) =>
+    `Arrives in ${seconds} s: switch to another app to see it like a real one. Nothing? Allow Head Terminal in the system's notification settings`,
+  notifyTestButton: "Send test",
+  notifyTestCountdown: (seconds) => `In ${seconds} s…`,
+  notifyTestBody: "Notifications are working",
+  notifyPermissionDenied:
+    "macOS is blocking Head Terminal's notifications. Turn them on in System Settings › Notifications › Head Terminal.",
+  notifyPermissionAsk: "macOS hasn't asked yet whether Head Terminal may show notifications.",
+  notifyPermissionAllow: "Allow notifications",
+  notifyPermissionOpen: "Open System Settings",
+  notifySystemSettings: "System settings",
   phone: "Phone",
   phoneDescription:
     "Control your sessions from your phone's browser, on your local network. Nothing leaves your network.",

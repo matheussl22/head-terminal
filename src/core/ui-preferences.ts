@@ -22,6 +22,12 @@ const LAST_QWEN27_GGUF_KEY = "head-terminal.last-qwen27-gguf";
 const LAST_WSL_DISTRO_KEY = "head-terminal.last-wsl-distro";
 const MIGRATION_APPLIED_KEY = "head-terminal.migration.preferences.v1";
 const HIBERNATE_AFTER_KEY = "head-terminal.hibernate-after-minutes";
+const NOTIFY_ENABLED_KEY = "head-terminal.notify.enabled";
+const NOTIFY_WAITING_KEY = "head-terminal.notify.waiting";
+const NOTIFY_DONE_KEY = "head-terminal.notify.done";
+const NOTIFY_ERRORS_KEY = "head-terminal.notify.errors";
+const NOTIFY_SOUND_KEY = "head-terminal.notify.sound";
+const NOTIFY_ATTENTION_KEY = "head-terminal.notify.attention";
 
 const MIGRATABLE_KEYS = new Set([
   SIDEBAR_COLLAPSED_KEY,
@@ -341,4 +347,48 @@ export function loadLastGgufPath(agentId: LlamaAgentId): string {
 
 export function saveLastGgufPath(agentId: LlamaAgentId, path: string): void {
   storageSet(lastGgufKey(agentId), path.trim());
+}
+
+export type AttentionPreference = "off" | "once" | "until-focus";
+
+/** What the app tells the user about terminals they are not looking at.
+ * Everything on by default, the app icon asking once. */
+export interface NotificationPreferences {
+  /** The master switch: off silences everything below — no notification,
+   * no app icon — and keeps each choice for when it comes back on. */
+  enabled: boolean;
+  /** A terminal needs them: an approval, a question, a confirmation. */
+  waiting: boolean;
+  /** A terminal finished its turn. */
+  done: boolean;
+  /** A terminal hit an error, or its agent crashed. */
+  errors: boolean;
+  sound: boolean;
+  /** The Dock icon / taskbar button, when a terminal needs them or fails. */
+  attention: AttentionPreference;
+}
+
+const ATTENTION_PREFERENCES: readonly AttentionPreference[] = ["off", "once", "until-focus"];
+
+export function loadNotificationPreferences(): NotificationPreferences {
+  const attention = storageGet(NOTIFY_ATTENTION_KEY);
+  return {
+    enabled: storageGet(NOTIFY_ENABLED_KEY) !== "0",
+    waiting: storageGet(NOTIFY_WAITING_KEY) !== "0",
+    done: storageGet(NOTIFY_DONE_KEY) !== "0",
+    errors: storageGet(NOTIFY_ERRORS_KEY) !== "0",
+    sound: storageGet(NOTIFY_SOUND_KEY) !== "0",
+    attention: ATTENTION_PREFERENCES.includes(attention as AttentionPreference)
+      ? (attention as AttentionPreference)
+      : "once",
+  };
+}
+
+export function saveNotificationPreferences(preferences: NotificationPreferences): void {
+  storageSet(NOTIFY_ENABLED_KEY, preferences.enabled ? "1" : "0");
+  storageSet(NOTIFY_WAITING_KEY, preferences.waiting ? "1" : "0");
+  storageSet(NOTIFY_DONE_KEY, preferences.done ? "1" : "0");
+  storageSet(NOTIFY_ERRORS_KEY, preferences.errors ? "1" : "0");
+  storageSet(NOTIFY_SOUND_KEY, preferences.sound ? "1" : "0");
+  storageSet(NOTIFY_ATTENTION_KEY, preferences.attention);
 }

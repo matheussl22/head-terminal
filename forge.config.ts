@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import path from "node:path";
 
 import type { ForgeConfig } from "@electron-forge/shared-types";
@@ -21,6 +22,17 @@ const WINDOWS_ICON_URL = `file:///${path
 const HAS_NODE_PTY_PREBUILD =
   process.platform === "win32" || process.platform === "darwin";
 
+// The app's own native module (macOS only): asks the system whether the app
+// may show notifications. Built by scripts/build-native.mjs before start and
+// package; shipped next to the ASAR, in Contents/Resources, where
+// electron/services/notification-permission.ts loads it from.
+const NOTIFICATION_PERMISSION_MODULE = path.resolve(
+  __dirname,
+  "native/notification-permission/build/Release/notification_permission.node",
+);
+
+const APP_BUNDLE_ID = "com.matheus.head-terminal";
+
 const config: ForgeConfig = {
   packagerConfig: {
     // Em POSIX o node-pty inicia cada pane por um binário auxiliar,
@@ -33,12 +45,13 @@ const config: ForgeConfig = {
     // mesma que o AutoUnpackNativesPlugin usa para o `.node`.
     // No Windows não existe o arquivo, e o glob não muda nada lá.
     asar: process.platform === "win32" ? true : { unpack: "**/{.**,**}/**/spawn-helper" },
-    appBundleId: "com.matheus.head-terminal",
+    appBundleId: APP_BUNDLE_ID,
     appCategoryType: "public.app-category.developer-tools",
     appCopyright: "Copyright © 2026 Matheus",
     executableName: "head-terminal",
     icon: "assets/icons/icon",
     darwinDarkModeSupport: true,
+    extraResource: process.platform === "darwin" ? [NOTIFICATION_PERMISSION_MODULE] : [],
     // Info.plist do .app. Sem a descrição de uso o macOS mata o processo na
     // primeira tentativa de abrir o microfone (ditado F9, brainstorm F10) em
     // vez de perguntar ao usuário.
@@ -72,10 +85,29 @@ const config: ForgeConfig = {
     osxSign: {
       identity: "-",
       identityValidation: false,
-      optionsForFile: () => ({ hardenedRuntime: false }),
+      // Ad-hoc, the code's identity is its hash ("designated => cdhash …"),
+      // and every build has a new one: macOS keys the notification and
+      // microphone permissions to it, so each reinstall became another app —
+      // System Settings still said "allowed" while nothing got through. The
+      // app bundle names itself by its id instead, which survives rebuilds.
+      // Drop this once a Developer ID signs the app (its requirement is
+      // stable already).
+      optionsForFile: (filePath) => ({
+        hardenedRuntime: false,
+        ...(filePath.endsWith(".app") && path.basename(filePath) === "Head Terminal.app"
+          ? { requirements: `=designated => identifier "${APP_BUNDLE_ID}"` }
+          : {}),
+      }),
     },
   },
   rebuildConfig: HAS_NODE_PTY_PREBUILD ? { onlyModules: [] } : {},
+  hooks: {
+    generateAssets: async () => {
+      execFileSync(process.execPath, [path.resolve(__dirname, "scripts/build-native.mjs")], {
+        stdio: "inherit",
+      });
+    },
+  },
   makers: [
     new MakerZIP({}, ["darwin"]),
     new MakerSquirrel(

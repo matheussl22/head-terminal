@@ -15,6 +15,7 @@ import type {
   AgentHookEventPayload,
   AgentUsage,
   AllowedSecretKey,
+  AttentionMode,
   BrainstormAgent,
   CheckpointInput,
   ClaudeHookSettings,
@@ -55,6 +56,13 @@ import type {
   WritePtyInput,
 } from "../types/api";
 import { IPC_CHANNELS } from "./channels";
+import {
+  getNotificationPermission,
+  onNativeNotificationActivated,
+  openNotificationSettings,
+  requestNotificationPermission,
+  showNativeNotification,
+} from "../services/notification-permission";
 import type {
   RemoteCommandReply,
   RemoteScreen,
@@ -629,26 +637,68 @@ export function registerIpc({
     pasteService.importPaths(paths),
   );
   handle(IPC_CHANNELS.clipboard.saveImage, () => pasteService.saveImageFromClipboard());
-  handle(IPC_CHANNELS.notifications.show, (_event, value) => {
+  // The pane first, the window after: the renderer reads the pane it has
+  // focused as seen as soon as the window comes back, and that must be the
+  // pane the notification is about, not whichever one was active.
+  const activateNotification = (target: NotificationTarget | null) => {
+    if (window.isDestroyed()) return;
+    if (target) send(IPC_CHANNELS.notifications.activated, target);
+    if (window.isMinimized()) window.restore();
+    window.show();
+    window.focus();
+  };
+  onNativeNotificationActivated((payload) => activateNotification(asNotificationTarget(payload)));
+
+  handle(IPC_CHANNELS.notifications.show, async (_event, value) => {
     const input = validateNotificationInput(value);
+    const target: NotificationTarget | null = input.sessionId
+      ? input.paneId
+        ? { sessionId: input.sessionId, paneId: input.paneId }
+        : { sessionId: input.sessionId }
+      : null;
+    // macOS: the app's own module, the only way usernoted still takes.
+    if (
+      await showNativeNotification({
+        title: input.title,
+        body: input.body,
+        silent: input.silent,
+        payload: target,
+      })
+    ) {
+      return;
+    }
     if (!Notification.isSupported()) return;
     const notification = new Notification(input);
-    notification.on("click", () => {
-      // The pane first, the window after: the renderer reads the pane it has
-      // focused as seen as soon as the window comes back, and that must be
-      // the pane the notification is about, not whichever one was active.
-      if (input.sessionId) {
-        const target: NotificationTarget = input.paneId
-          ? { sessionId: input.sessionId, paneId: input.paneId }
-          : { sessionId: input.sessionId };
-        send(IPC_CHANNELS.notifications.activated, target);
-      }
-      if (window.isMinimized()) window.restore();
-      window.show();
-      window.focus();
-    });
+    notification.on("click", () => activateNotification(target));
     notification.show();
   });
+
+  handle(IPC_CHANNELS.notifications.getPermission, () => getNotificationPermission());
+  handle(IPC_CHANNELS.notifications.requestPermission, () => requestNotificationPermission());
+  handle(IPC_CHANNELS.notifications.openSettings, () => openNotificationSettings());
+
+  // The Dock's own bounce stops when the app comes to the front; a taskbar
+  // flash is stopped here, on focus, or after a few blinks for "once".
+  let stopFlashTimer: ReturnType<typeof setTimeout> | null = null;
+  const stopFlash = () => {
+    if (stopFlashTimer !== null) {
+      clearTimeout(stopFlashTimer);
+      stopFlashTimer = null;
+    }
+    if (process.platform !== "darwin" && !window.isDestroyed()) window.flashFrame(false);
+  };
+  handle(IPC_CHANNELS.notifications.requestAttention, (_event, value) => {
+    const mode = asAttentionMode(value);
+    if (window.isFocused()) return;
+    if (process.platform === "darwin") {
+      app.dock?.bounce(mode === "once" ? "informational" : "critical");
+      return;
+    }
+    stopFlash();
+    window.flashFrame(true);
+    if (mode === "once") stopFlashTimer = setTimeout(stopFlash, ATTENTION_ONCE_FLASH_MS);
+  });
+  window.on("focus", stopFlash);
 
   // No hook server means no hooks: the pane runs on its title and screen,
   // which is a supported mode, not an error. The pane id names a file and is
@@ -841,6 +891,8 @@ export function registerIpc({
       ipcMain.removeListener(channel, listener),
     );
     window.removeListener("close", onWindowClose);
+    window.removeListener("focus", stopFlash);
+    if (stopFlashTimer !== null) clearTimeout(stopFlashTimer);
     if (!window.webContents.isDestroyed()) {
       window.webContents.removeListener("destroyed", cleanupOwner);
       window.webContents.removeListener("render-process-gone", cleanupOwner);
@@ -1155,6 +1207,21 @@ function validateLiveDelegationInput(value: unknown): LiveDelegationInput {
         }),
     ...(resume ? { resume } : {}),
   };
+}
+
+const ATTENTION_ONCE_FLASH_MS = 3_000;
+
+function asAttentionMode(value: unknown): AttentionMode {
+  if (value === "once" || value === "until-focus") return value;
+  throw new TypeError("mode must be \"once\" or \"until-focus\"");
+}
+
+/** A click's payload back as the target it was posted with, or nothing. */
+function asNotificationTarget(value: unknown): NotificationTarget | null {
+  if (!value || typeof value !== "object") return null;
+  const { sessionId, paneId } = value as Record<string, unknown>;
+  if (typeof sessionId !== "string" || !sessionId) return null;
+  return typeof paneId === "string" && paneId ? { sessionId, paneId } : { sessionId };
 }
 
 function validateNotificationInput(value: unknown): NotificationInput {

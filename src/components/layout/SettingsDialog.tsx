@@ -54,6 +54,7 @@ import {
 } from "../../core/ui-preferences";
 import {
   IconAgentClaude,
+  IconBell,
   IconCheck,
   IconClose,
   IconLock,
@@ -65,6 +66,7 @@ import {
   IconSliders,
   IconTrash,
 } from "../ui/Icons";
+import { NotificationSettings } from "./NotificationSettings";
 import { RemoteSettings } from "./RemoteSettings";
 import { SettingsSyncSection } from "./SettingsSyncSection";
 
@@ -79,7 +81,13 @@ interface McpAgentState {
   loading: boolean;
 }
 
-type SettingsSection = "terminal" | "profiles" | "integrations" | "phone" | "sync";
+type SettingsSection =
+  | "terminal"
+  | "profiles"
+  | "integrations"
+  | "notifications"
+  | "phone"
+  | "sync";
 
 function statusClass(status: string): string {
   if (status.includes("✔")) return "settings-mcp-status--ok";
@@ -429,6 +437,14 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
             >
               <IconPlug size={16} />
               {msg.settings.integrations}
+            </button>
+            <button
+              type="button"
+              className={activeSection === "notifications" ? "settings-nav__item settings-nav__item--active" : "settings-nav__item"}
+              onClick={() => setActiveSection("notifications")}
+            >
+              <IconBell size={16} />
+              {msg.settings.notifications}
             </button>
             <button
               type="button"
@@ -901,6 +917,7 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
               </section>
             )}
 
+            {activeSection === "notifications" && <NotificationSettings />}
             {activeSection === "phone" && <RemoteSettings />}
             {activeSection === "sync" && <SettingsSyncSection />}
           </main>

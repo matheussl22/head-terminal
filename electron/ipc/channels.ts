@@ -78,6 +78,10 @@ export const IPC_CHANNELS = {
   },
   notifications: {
     show: "notifications:show",
+    requestAttention: "notifications:request-attention",
+    getPermission: "notifications:get-permission",
+    requestPermission: "notifications:request-permission",
+    openSettings: "notifications:open-settings",
     activated: "notifications:activated",
   },
   agentHooks: {

@@ -648,6 +648,16 @@
   color: var(--text-primary);
 }
 
+.settings-row--disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.settings-row--disabled input,
+.settings-row--disabled select {
+  cursor: not-allowed;
+}
+
 .settings-row + .settings-row {
   border-top: 1px solid var(--border-subtle);
 }
@@ -1002,6 +1012,33 @@
   border: 1px solid var(--status-error);
   background: var(--status-error-subtle);
   color: var(--status-error);
+}
+
+/* An alert the user can act on: the text, and the button that fixes it. */
+.settings-alert--action {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: var(--font-sm);
+}
+
+.settings-alert--action > button {
+  flex-shrink: 0;
+}
+
+/* Beats `.settings-row > span`, which stacks a row's text in a column. */
+.settings-row > .settings-row__actions {
+  flex-direction: row;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 6px;
+}
+
+.settings-alert--info {
+  border: 1px solid color-mix(in srgb, var(--status-waiting) 45%, transparent);
+  background: var(--status-waiting-subtle);
+  color: var(--text-primary);
 }
 
 .settings-primary-button,

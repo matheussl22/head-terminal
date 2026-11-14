@@ -1,6 +1,7 @@
 // Barrel over lucide-react so swapping the icon set later touches one file.
 import {
   Activity,
+  Bell,
   ArrowUpFromLine,
   ChevronDown,
   Command,
@@ -55,6 +56,10 @@ export function IconClose({ className, size = 14 }: IconProps) {
 /** A session put to sleep to free memory. */
 export function IconHibernate({ className, size = 14 }: IconProps) {
   return <Moon className={className} size={size} aria-hidden />;
+}
+
+export function IconBell({ className, size = 14 }: IconProps) {
+  return <Bell className={className} size={size} aria-hidden />;
 }
 
 export function IconPhone({ className, size = 14 }: IconProps) {
