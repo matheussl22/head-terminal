@@ -120,6 +120,21 @@ describe("agent status signals", () => {
     expect(buildAgentProfiles().claude.args.join(" ")).not.toContain("--settings");
   });
 
+  it("starts every claude in bypassPermissions when asked, resume fallback included", () => {
+    const flag = "--permission-mode bypassPermissions";
+    const resumed = buildAgentProfiles({
+      claudeBypassPermissions: true,
+      resumeSessionId: SESSION_ID,
+    }).claude.args.join(" ");
+    expect(resumed).toContain(`claude --resume ${SESSION_ID} ${flag};`);
+    expect(resumed).toMatch(/resume-failed:%s.*claude --permission-mode bypassPermissions; fi/u);
+    expect(
+      buildAgentProfiles({ claudeBypassPermissions: true, continueConversation: true })
+        .claude.args.join(" "),
+    ).toContain(`claude --continue ${flag};`);
+    expect(buildAgentProfiles().claude.args.join(" ")).not.toContain("--permission-mode");
+  });
+
   it("single-quotes a hostile settings path and drops one with control characters", () => {
     const quoted = buildAgentProfiles({ claudeSettingsPath: "/tmp/it's $(x).json" })
       .claude.args.join(" ");

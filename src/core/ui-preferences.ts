@@ -12,6 +12,7 @@ const THEME_KEY = "head-terminal.theme";
 const RENDERER_KEY = "head-terminal.renderer";
 const COPY_ON_SELECT_KEY = "head-terminal.copy-on-select";
 const OPTION_AS_META_KEY = "head-terminal.option-as-meta";
+const CLAUDE_BYPASS_PERMISSIONS_KEY = "head-terminal.claude-bypass-permissions";
 const RECENT_CWDS_KEY = "head-terminal.recent-cwds";
 const LAST_AGENT_KEY = "head-terminal.last-agent";
 const LAST_CLAUDE_ACCOUNT_KEY = "head-terminal.last-claude-account";
@@ -231,6 +232,20 @@ export function loadCopyOnSelect(): boolean {
 export function saveCopyOnSelect(enabled: boolean): void {
   copyOnSelectCache = enabled;
   storageSet(COPY_ON_SELECT_KEY, enabled ? "1" : "0");
+}
+
+let claudeBypassPermissionsCache: boolean | null = null;
+
+/** Every Claude pane starts with `--permission-mode bypassPermissions`. Read
+ * at spawn, so a change reaches open panes only when they restart. */
+export function loadClaudeBypassPermissions(): boolean {
+  claudeBypassPermissionsCache ??= storageGet(CLAUDE_BYPASS_PERMISSIONS_KEY) === "1";
+  return claudeBypassPermissionsCache;
+}
+
+export function saveClaudeBypassPermissions(enabled: boolean): void {
+  claudeBypassPermissionsCache = enabled;
+  storageSet(CLAUDE_BYPASS_PERMISSIONS_KEY, enabled ? "1" : "0");
 }
 
 let optionAsMetaCache: boolean | null = null;

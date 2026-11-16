@@ -33,6 +33,8 @@ export interface AgentProfileOptions {
    * Claude pane (see electron/services/agent-hook-server.ts). Absent: the
    * pane runs without them and its status comes from title/screen only. */
   claudeSettingsPath?: string;
+  /** Start Claude in bypassPermissions mode (Settings → "Permissão total"). */
+  claudeBypassPermissions?: boolean;
   /** Windows only: the `shell` profile opens this WSL distribution instead
    * of PowerShell. Ignored by every other profile and on Linux/macOS. */
   wslDistro?: string;
@@ -52,6 +54,9 @@ export function sanitizeClaudeConfigDir(dir?: string): string | undefined {
 export function sanitizeClaudeSettingsPath(settingsPath?: string): string | undefined {
   return sanitizeClaudeConfigDir(settingsPath);
 }
+
+/** One spelling for both shells: plain words, nothing to quote. */
+export const CLAUDE_BYPASS_PERMISSIONS_FLAG = "--permission-mode bypassPermissions";
 
 /**
  * Codex's terminal title is where it says what it is doing: `⠋ Working`,

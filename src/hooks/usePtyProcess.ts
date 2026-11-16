@@ -45,6 +45,7 @@ import {
   type PtyBridge,
 } from "../core/pty-bridge";
 import { useSessionStore } from "../core/session-manager";
+import { loadClaudeBypassPermissions } from "../core/ui-preferences";
 import { createRafPtyWriter } from "../core/terminal-factory";
 import { SpawnScreenReader } from "../core/terminal-screen";
 import { WorkspaceDetector } from "../core/workspace-detector";
@@ -331,6 +332,8 @@ export function usePtyProcess({
           ggufPath,
           claudeConfigDir,
           claudeSettingsPath,
+          claudeBypassPermissions:
+            agentProfileId === "claude" && loadClaudeBypassPermissions(),
           wslDistro,
         });
         const startsNewConversation =
