@@ -1,0 +1,37 @@
+{
+  "dependencies": "report",
+  "extraPruneDirs": [],
+  "java": {
+    "externalPrefixes": [
+      "java.",
+      "javax.",
+      "jakarta.",
+      "kotlin."
+    ]
+  },
+  "maxScanFiles": 20000,
+  "placement": "enforce",
+  "propose": {
+    "sourceRoots": [
+      "src",
+      "internal",
+      "lib",
+      "app",
+      "cmd"
+    ],
+    "sourceSuffixes": [
+      ".go",
+      ".ts",
+      ".tsx",
+      ".java",
+      ".js",
+      ".jsx",
+      ".py",
+      ".rb",
+      ".rs",
+      ".kt"
+    ]
+  },
+  "schemaVersion": 1,
+  "sessionStartContext": ""
+}

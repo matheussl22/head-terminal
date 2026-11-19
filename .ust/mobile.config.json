@@ -1,0 +1,40 @@
+{
+  "mode": "report",
+  "navigation": {
+    "enabled": true,
+    "headerComponents": [
+      "src/apps/main/presentation/components/app-mobile-header.tsx",
+      "src/apps/main/presentation/components/internal/app-mobile-header-frame.tsx"
+    ],
+    "imperativeRouterNames": [
+      "router",
+      "useRouter"
+    ],
+    "routerAdapterModules": [
+      "src/apps/main/presentation/providers/router-adapter.ts"
+    ],
+    "tabRoutesModule": "src/apps/main/presentation/shell/tab-routes.ts"
+  },
+  "routeHost": "src/app/[...slug].tsx",
+  "safeArea": {
+    "coverageBaseline": [],
+    "enabled": true,
+    "hostHeroComponent": "AppPageHero",
+    "insetFreeDirs": [
+      "src/features"
+    ],
+    "registrySeamMarker": ".module/public",
+    "seamModules": [],
+    "statusBarModules": [],
+    "topInsetHooks": [
+      "useTopInset"
+    ]
+  },
+  "scan": {
+    "importAlias": "@/",
+    "maxFiles": 5000,
+    "root": "src"
+  },
+  "schemaVersion": 2,
+  "sessionStartContext": ""
+}

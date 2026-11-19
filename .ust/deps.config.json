@@ -1,0 +1,8 @@
+{
+  "expectedDrift": [],
+  "extraPruneDirs": [],
+  "ignore": [],
+  "maxScanFiles": 5000,
+  "mode": "report",
+  "schemaVersion": 1
+}

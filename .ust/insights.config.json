@@ -1,0 +1,60 @@
+{
+  "export": {
+    "enabled": false,
+    "endpoint": "https://otel.ust-ai-sdlc.cloud.tailwindsw.com",
+    "maxLogRecords": 500
+  },
+  "modelRates": [
+    {
+      "cacheRead": 1,
+      "cacheWrite1h": 20,
+      "cacheWrite5m": 12.5,
+      "input": 10,
+      "model": "claude-fable-5",
+      "output": 50
+    },
+    {
+      "cacheRead": 0.5,
+      "cacheWrite1h": 10,
+      "cacheWrite5m": 6.25,
+      "input": 5,
+      "model": "claude-opus-4-8",
+      "output": 25
+    },
+    {
+      "cacheRead": 0.5,
+      "cacheWrite1h": 10,
+      "cacheWrite5m": 6.25,
+      "input": 5,
+      "model": "claude-opus-4-7",
+      "output": 25
+    },
+    {
+      "cacheRead": 0.3,
+      "cacheWrite1h": 6,
+      "cacheWrite5m": 3.75,
+      "input": 3,
+      "model": "claude-sonnet-5",
+      "output": 15
+    },
+    {
+      "cacheRead": 0.1,
+      "cacheWrite1h": 2,
+      "cacheWrite5m": 1.25,
+      "input": 1,
+      "model": "claude-haiku-4-5",
+      "output": 5
+    }
+  ],
+  "nudge": "on",
+  "schemaVersion": 1,
+  "ui": {
+    "grafana": {
+      "baseUrl": "https://ust-ai-sdlc.cloud.tailwindsw.com",
+      "edaFindingsUid": "ust-eda-findings",
+      "monitoringUid": "ust-scorecard-app"
+    },
+    "idleTimeoutMinutes": 30,
+    "port": 0
+  }
+}

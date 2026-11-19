@@ -1,0 +1,11 @@
+{
+  "budgets": {},
+  "complexityMaxScanFiles": 3000,
+  "complexityPropose": {
+    "docsRequiredFloor": 8,
+    "headroomFactor": 1.5
+  },
+  "complexityPruneDirs": [],
+  "mode": "enforce",
+  "schemaVersion": 1
+}

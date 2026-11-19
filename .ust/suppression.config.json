@@ -1,0 +1,11 @@
+{
+  "allow": [],
+  "checkEscapeHatches": true,
+  "disableBuiltinPatterns": [],
+  "disableEscapeHatches": [],
+  "extraPatterns": [],
+  "minJustificationWords": 2,
+  "mode": "report",
+  "requireJustification": false,
+  "schemaVersion": 1
+}

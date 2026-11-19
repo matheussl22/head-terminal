@@ -1,0 +1,256 @@
+{
+  "exemptionJudge": {
+    "enabled": true,
+    "model": "",
+    "rules": [
+      "R1. REJECT if the reason describes a preference (styling, layout taste, \"looks better\") rather than a structural impossibility.",
+      "R2. REJECT if the need could be served by an existing template, or by ADDING a template to the catalog, instead of exempting the screen entirely.",
+      "R3. REJECT if the reason is vague, empty, or a placeholder (\"TODO\", \"temporary\", \"will fix later\").",
+      "R4. REJECT if the screen's structure fits a template but the author simply did not want to satisfy its required roles.",
+      "R5. Otherwise ACCEPT: the screen is genuinely sui generis — a structural outlier no catalog template can represent.",
+      "R6. When genuinely uncertain after R1..R5, DEFAULT TO REJECT — a wrongly accepted exemption is permanent drift; a wrongly rejected one is one message to reconsider."
+    ],
+    "timeoutMs": 20000
+  },
+  "graphMaxDepth": 10,
+  "graphMaxFiles": 200,
+  "mode": "enforce",
+  "motion": {
+    "chromeRoles": [
+      "header",
+      "footer",
+      "navigation-menu",
+      "sidebar"
+    ],
+    "navigatePresetPattern": "\\bnavigate\\.",
+    "policy": {
+      "desktop": "none",
+      "headerSwap": "in-place-crossfade-only",
+      "mobile": "content-fade-settle",
+      "tablet": "content-fade-settle"
+    }
+  },
+  "schemaVersion": 1,
+  "screenCatalog": [
+    {
+      "description": "Unauthenticated surface: a focused single-purpose form journey (sign in, MFA, password reset) on the public shell. No app chrome, no data tables.",
+      "forbids": [
+        "navigation-menu",
+        "breadcrumb",
+        "table",
+        "sidebar"
+      ],
+      "id": "auth",
+      "misuse": [
+        "using it for any authenticated page — pick a private template",
+        "composing app chrome (navigation, breadcrumbs) into the public shell — forbidden here"
+      ],
+      "public": true,
+      "requires": {
+        "all": [
+          "form",
+          "action-trigger"
+        ]
+      },
+      "samples": [
+        "the sign-in screen",
+        "the MFA code challenge",
+        "a password-reset step"
+      ]
+    },
+    {
+      "description": "A domain landing page (often a tab destination): summary panels and actions leading into the domain's journeys. A journey itself is NEVER built inline here — a new destination is a new registered route (flow / narrow-form), which is why journey roles are forbidden.",
+      "forbids": [
+        "navigation-menu",
+        "progress"
+      ],
+      "id": "hub",
+      "misuse": [
+        "building a journey inline (a stepper inside the hub) — a new destination is a NEW flow/narrow-form route",
+        "declaring a page of homogeneous record rows a hub because it shows cards — that is standard-list"
+      ],
+      "public": false,
+      "requires": {
+        "all": [
+          "panel-surface",
+          "action-trigger",
+          "skeleton"
+        ]
+      },
+      "samples": [
+        "a domain landing tab (cards, payments)",
+        "a summary page of panels leading into journeys"
+      ]
+    },
+    {
+      "description": "A multi-step journey (details -\u003e review -\u003e done) with a step indicator and a primary continue action, mounted on its OWN route.",
+      "forbids": [
+        "table",
+        "breadcrumb",
+        "navigation-menu"
+      ],
+      "id": "flow",
+      "misuse": [
+        "using it for a single-shot create/edit form — that is narrow-form",
+        "building bespoke wizard chrome instead of the sanctioned flow composition — the step indicator and skeleton come from the shared layout"
+      ],
+      "public": false,
+      "requires": {
+        "all": [
+          "action-trigger",
+          "progress",
+          "skeleton"
+        ]
+      },
+      "samples": [
+        "a multi-step transfer journey (details -\u003e review -\u003e done)",
+        "a stepped product-opening wizard on its own route"
+      ]
+    },
+    {
+      "description": "A collection page: rows/cards of homogeneous records with actions, loading via skeleton.",
+      "forbids": [
+        "navigation-menu"
+      ],
+      "id": "standard-list",
+      "misuse": [
+        "hand-assembling the breadcrumb/title band instead of composing the canonical page hero",
+        "showing ONE record's fields — that is standard-detail"
+      ],
+      "public": false,
+      "requires": {
+        "all": [
+          "action-trigger",
+          "skeleton"
+        ]
+      },
+      "samples": [
+        "a transactions or payment-history page",
+        "a directory of records with row actions"
+      ]
+    },
+    {
+      "description": "A single-record page: titled content regions describing one entity, with record-level actions, loading via skeleton.",
+      "forbids": [
+        "navigation-menu"
+      ],
+      "id": "standard-detail",
+      "misuse": [
+        "listing many records — that is standard-list",
+        "editing as the page's primary job — that is narrow-form"
+      ],
+      "public": false,
+      "requires": {
+        "all": [
+          "panel-surface",
+          "action-trigger",
+          "skeleton"
+        ]
+      },
+      "samples": [
+        "an account detail page",
+        "a member-profile detail"
+      ]
+    },
+    {
+      "description": "A settings/preferences page: titled section cards of rows and toggles rendered from local/session state (no remote fetch, so no skeleton requirement).",
+      "forbids": [
+        "navigation-menu"
+      ],
+      "id": "settings-page",
+      "misuse": [
+        "fetching remote collections — a data page is standard-list (with skeleton), not settings",
+        "bypassing the sanctioned settings layout and hand-building section cards"
+      ],
+      "public": false,
+      "requires": {
+        "all": [
+          "panel-surface",
+          "list"
+        ]
+      },
+      "samples": [
+        "a preferences page of titled sections with toggles",
+        "a notification-settings page"
+      ]
+    },
+    {
+      "description": "A focused single-form sub-screen (create/edit one thing) on its own route, reached from a parent page.",
+      "forbids": [
+        "table",
+        "sidebar",
+        "navigation-menu"
+      ],
+      "id": "narrow-form",
+      "misuse": [
+        "a multi-step journey — that is flow",
+        "embedding a data table — forbidden here; link to the standard-list instead"
+      ],
+      "public": false,
+      "requires": {
+        "all": [
+          "form",
+          "action-trigger"
+        ]
+      },
+      "samples": [
+        "an edit-profile form",
+        "a create-role sub-screen"
+      ]
+    }
+  ],
+  "screenImportBans": [
+    {
+      "family": "motion",
+      "fix": "route/entrance animation belongs to the host chrome and the design-system motion seam, never a screen; remove the import and let the host frame animate.",
+      "modules": [
+        "react-native-reanimated"
+      ],
+      "namedImports": []
+    },
+    {
+      "family": "insets",
+      "fix": "device insets are paid by app-layer frames, never read by a screen; compose the sanctioned layout and let its frame pay the top edge.",
+      "modules": [
+        "react-native-safe-area-context",
+        "expo-status-bar"
+      ],
+      "namedImports": [
+        {
+          "module": "react-native",
+          "names": [
+            "SafeAreaView"
+          ]
+        }
+      ]
+    },
+    {
+      "family": "imperative-routing",
+      "fix": "a screen never drives the imperative router; navigate by dispatching an intent to a REGISTERED route (a new destination is a new route).",
+      "modules": [],
+      "namedImports": [
+        {
+          "module": "expo-router",
+          "names": [
+            "router",
+            "useRouter"
+          ]
+        }
+      ]
+    }
+  ],
+  "sessionStartContext": "",
+  "templateJudge": {
+    "enabled": true,
+    "model": "",
+    "rules": [
+      "R1. REJECT if an existing template already covers this screen archetype by INTENT and required-role set, not merely by name.",
+      "R2. REJECT if the proposal differs from an existing template only by which optional roles appear — that is an adjustment to the existing template, not a new one.",
+      "R3. REJECT if the proposal is a rename or thin synonym of an existing template.",
+      "R4. REJECT if the job could be served by an existing template with a slightly adjusted requires/forbids set.",
+      "R5. Otherwise ACCEPT: the proposal is a genuinely distinct screen archetype with its own structural composition obligation.",
+      "R6. When genuinely uncertain after R1..R5, DEFAULT TO REJECT — a wrongly accepted template is permanent catalog drift; a wrongly rejected one is one message to reconsider."
+    ],
+    "timeoutMs": 20000
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "howToWork": "How to work here: new code belongs to a layer; a blocked action cites a rule id + fix — apply the fix, don't suppress the gate; run 'ust propose' to (re)generate config.",
+  "howToNavigate": "How to navigate: there is no CLAUDE.md map — read a symbol's doc comment to learn what it does and what it calls (the complexity gate guarantees non-trivial code carries one, and names its meaningful calls); search for a name and read the two lines around it.",
+  "principles": [
+    {
+      "name": "DRY",
+      "rule": "every fact lives in exactly one place — reuse the existing symbol/config/doc, never restate or fork it."
+    },
+    {
+      "name": "Orthogonality",
+      "rule": "each module owns one concern with a clean seam — change one thing without touching another; keep computed facts and configured text apart."
+    },
+    {
+      "name": "Discoverability",
+      "rule": "the code and its live config are the source of truth — read the doc comment and `ust manual search` to learn behavior; never rely on drift-prone authored maps."
+    }
+  ],
+  "schemaVersion": 1
+}

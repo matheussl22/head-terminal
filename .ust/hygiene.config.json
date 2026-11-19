@@ -1,0 +1,14 @@
+{
+  "dataDirs": [],
+  "dataProsePattern": "(^|[a-z])(note|notes|comment|rationale|why|desc|description)$|Note$|Notes$",
+  "deadCode": true,
+  "duplicates": true,
+  "extraPruneDirs": [],
+  "ignore": [],
+  "maxScanFiles": 5000,
+  "memoryHealth": true,
+  "memoryHealthModel": "haiku",
+  "minDuplicateLines": 6,
+  "mode": "report",
+  "schemaVersion": 1
+}

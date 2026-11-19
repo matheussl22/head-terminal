@@ -1,0 +1,24 @@
+{
+  "mcp": {
+    "enabled": false
+  },
+  "mode": "enforce",
+  "schemaVersion": 1,
+  "seam": {
+    "actionKey": "action",
+    "method": "call",
+    "receiver": "composer"
+  },
+  "sweep": {
+    "maxFiles": 5000,
+    "prunedDirs": []
+  },
+  "tag": {
+    "args": [
+      "project",
+      "domain",
+      "interface"
+    ],
+    "name": "composer"
+  }
+}

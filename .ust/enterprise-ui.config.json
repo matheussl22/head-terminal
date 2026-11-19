@@ -1,0 +1,709 @@
+{
+  "appsGlob": "src/apps/*",
+  "componentLayers": {
+    "external": "/presentation/components/app-[^/]*\\.tsx$",
+    "internal": "/presentation/internal/app-[^/]*\\.tsx$",
+    "primitive": "(^|/)presentation/_primitives/",
+    "screen": "/features/[^/]+/presentation/"
+  },
+  "discoveryOut": "src/apps/main/.module/features.generated.ts",
+  "dupAllow": [],
+  "dupIgnore": [],
+  "dupMinLines": 5,
+  "dupMinTokens": 50,
+  "dupStack": "react-web",
+  "featureLayers": [
+    "domain",
+    "data",
+    "presentation"
+  ],
+  "featuresGlob": "src/features/*",
+  "forbiddenElements": [
+    {
+      "messageId": "no-raw-anchor",
+      "replacement": "app-link",
+      "tag": "a"
+    },
+    {
+      "messageId": "no-raw-select",
+      "replacement": "app-select",
+      "tag": "select"
+    }
+  ],
+  "importAlias": "@/features",
+  "justifyGrandfather": [],
+  "mode": "enforce",
+  "moduleIndex": ".module/index.ts",
+  "modulePublic": ".module/public",
+  "numericSize": true,
+  "placementAllow": [],
+  "rawClassName": true,
+  "rawElementProp": true,
+  "rawStyle": true,
+  "roleCatalog": [
+    {
+      "composes": [],
+      "description": "Renders text at a semantic scale step (heading/body/caption). The single source of font size, weight, and line-height.",
+      "layer": "internal",
+      "misuse": [
+        "hardcoding a font-size on any other component instead of routing text through this",
+        "using it as a layout box — it renders text, not children arrangement"
+      ],
+      "role": "typography",
+      "samples": [
+        "a page heading",
+        "a paragraph of body copy",
+        "a muted caption under a field"
+      ]
+    },
+    {
+      "composes": [],
+      "description": "Renders a single glyph from the icon set at a bounded size. Decorative or labelled, never interactive on its own.",
+      "layer": "internal",
+      "misuse": [
+        "attaching a click handler and using it as a button — wrap it in action-trigger instead",
+        "importing raw SVG markup at a call site rather than through this"
+      ],
+      "role": "icon",
+      "samples": [
+        "a chevron",
+        "a status checkmark",
+        "a search glyph inside an input"
+      ]
+    },
+    {
+      "composes": [],
+      "description": "A thin visual separator (horizontal or vertical rule) between regions of content.",
+      "layer": "internal",
+      "misuse": [
+        "using margin/padding hacks elsewhere to fake a separator",
+        "giving it content — it is a rule, not a container"
+      ],
+      "role": "divider",
+      "samples": [
+        "a line between list sections",
+        "a vertical rule between toolbar groups"
+      ]
+    },
+    {
+      "composes": [],
+      "description": "A bounded circular/square representation of a user or entity (image, initials, or fallback glyph).",
+      "layer": "internal",
+      "misuse": [
+        "using it as a generic image container — that is media",
+        "stacking arbitrary content inside it"
+      ],
+      "role": "avatar",
+      "samples": [
+        "a user photo in a header",
+        "initials when no photo exists"
+      ]
+    },
+    {
+      "composes": [],
+      "description": "A small count or status indicator overlaid on or beside another element. Communicates quantity or state, not a label the user reads as content.",
+      "layer": "internal",
+      "misuse": [
+        "using it for a text label a user acts on — that is pill",
+        "putting interactive content inside it"
+      ],
+      "role": "badge",
+      "samples": [
+        "an unread-count bubble on a nav item",
+        "a \"3\" on a notifications icon"
+      ]
+    },
+    {
+      "composes": [],
+      "description": "A compact rounded label/chip carrying a short piece of categorical text (a tag, a filter token, a status word).",
+      "layer": "internal",
+      "misuse": [
+        "using it for a numeric count/status dot — that is badge",
+        "using it as a button — wrap action in action-trigger"
+      ],
+      "role": "pill",
+      "samples": [
+        "a \"Draft\" status chip",
+        "a removable filter tag",
+        "a category label"
+      ]
+    },
+    {
+      "composes": [],
+      "description": "A determinate or indeterminate progress indicator (bar or spinner) expressing how far along an operation is.",
+      "layer": "internal",
+      "misuse": [
+        "using it as a decorative animation with no operation behind it",
+        "confusing it with skeleton — progress measures, skeleton previews shape"
+      ],
+      "role": "progress",
+      "samples": [
+        "an upload progress bar",
+        "an indeterminate loading spinner"
+      ]
+    },
+    {
+      "composes": [],
+      "description": "A placeholder that previews the SHAPE of not-yet-loaded content to reduce layout shift.",
+      "layer": "internal",
+      "misuse": [
+        "using it as a permanent empty state — that is content, not a skeleton",
+        "using it to indicate operation progress — that is progress"
+      ],
+      "role": "skeleton",
+      "samples": [
+        "grey blocks where a card will load",
+        "shimmer lines standing in for text"
+      ]
+    },
+    {
+      "composes": [],
+      "description": "The flex layout primitive: arranges children along an axis with gap/align/justify drawn from the scale. The ONLY place raw flexbox lives.",
+      "layer": "internal",
+      "misuse": [
+        "re-implementing flexbox with inline style elsewhere",
+        "using it for a two-dimensional layout — that is grid"
+      ],
+      "role": "container",
+      "samples": [
+        "a row of buttons with a gap",
+        "a stacked column of fields"
+      ]
+    },
+    {
+      "composes": [],
+      "description": "The two-dimensional layout primitive: places children into rows and columns from the scale. The only place raw CSS grid lives.",
+      "layer": "internal",
+      "misuse": [
+        "using it for single-axis stacking — that is container",
+        "hardcoding grid-template CSS at a call site"
+      ],
+      "role": "grid",
+      "samples": [
+        "a card gallery",
+        "a form laid out in two columns"
+      ]
+    },
+    {
+      "composes": [],
+      "description": "The single foundation for surfaces that float above ALL screen content. It MUST render its surface through a PORTAL mounted at the app outlayer (e.g. document.body) so the surface escapes the feature subtree that invoked it and is never clipped, transformed, or offset by a local container — a surface positioned merely \"absolute\" inside the calling feature is the bug this role exists to prevent. It positions in the VIEWPORT (fixed): centered for a modal, or anchored to a trigger's rect (computed from getBoundingClientRect, edge-flipping to stay on-screen) for a popover/tooltip/menu. It owns the fixed full-viewport layer, an OPTIONAL dimming scrim behind the surface, and the dismiss gestures (outside click, Escape). It is content-agnostic — it positions whatever surface is passed in and never dictates what renders inside — so a dialog, popover, tooltip, and menu are all THIS ONE host with different content plus bounded placement/scrim options, not separate foundations. There is no separate scrim role: the scrim is a bounded option here, because \"dims the page\" and \"floats a surface over it\" are the same job. A scrimless anchored layer must let pointer events pass through to the page beneath it.",
+      "layer": "internal",
+      "misuse": [
+        "positioning the surface \"absolute\" inside the calling feature instead of PORTALING it to the outlayer — it will be clipped/offset and will not cover the screen",
+        "baking a specific content type into it — content is passed in; the host only positions",
+        "making a second positioning foundation per surface type — that is the drift this replaces",
+        "reaching for it from a screen directly — screens use dialog/popover/tooltip/menu"
+      ],
+      "role": "overlay-host",
+      "samples": [
+        "the centered, dimmed host a modal dialog floats its panel in",
+        "the anchored, scrimless host a tooltip or popover portals beside its trigger",
+        "the anchored host a dropdown menu portals its option list against the trigger rect"
+      ]
+    },
+    {
+      "composes": [],
+      "description": "A raw drawing/rendering surface primitive for bespoke graphics (charts, signatures, visualizations) that escape the component vocabulary by nature.",
+      "layer": "internal",
+      "misuse": [
+        "using it to avoid building a real component for something the vocabulary already covers",
+        "putting DOM composition inside it"
+      ],
+      "role": "canvas",
+      "samples": [
+        "a signature capture pad",
+        "a custom chart drawing area"
+      ]
+    },
+    {
+      "composes": [],
+      "description": "A single free-text entry control (the raw input/textarea seam) with its bounded visual treatment.",
+      "layer": "internal",
+      "misuse": [
+        "using it for bounded choices — that is choice-input",
+        "building a labelled field from it directly in a screen — compose it via field-group"
+      ],
+      "role": "text-input",
+      "samples": [
+        "a name field",
+        "a multi-line comment box",
+        "a search box"
+      ]
+    },
+    {
+      "composes": [],
+      "description": "A control for selecting from a bounded set of options (select, radio group, checkbox group, switch).",
+      "layer": "internal",
+      "misuse": [
+        "using it for free text — that is text-input",
+        "using a raw \u003cselect\u003e at a call site instead of this"
+      ],
+      "role": "choice-input",
+      "samples": [
+        "a country dropdown",
+        "a yes/no toggle",
+        "a set of radio options"
+      ]
+    },
+    {
+      "composes": [],
+      "description": "A navigational anchor that takes the user elsewhere (route or URL). The raw anchor seam.",
+      "layer": "internal",
+      "misuse": [
+        "using a link styled as a button to perform an action — that is action-trigger",
+        "raw \u003ca\u003e tags at call sites"
+      ],
+      "role": "link",
+      "samples": [
+        "an inline \"learn more\" link",
+        "a breadcrumb segment link"
+      ]
+    },
+    {
+      "composes": [],
+      "description": "A bounded image/video/embed surface with responsive fit rules. The raw media seam.",
+      "layer": "internal",
+      "misuse": [
+        "using it for a user avatar — that is avatar",
+        "letting arbitrary layout leak through it"
+      ],
+      "role": "media",
+      "samples": [
+        "a product photo",
+        "an embedded video",
+        "a responsive hero image"
+      ]
+    },
+    {
+      "composes": [
+        "typography"
+      ],
+      "description": "The label + optional hint/required-marker for a single form control, wired for accessibility.",
+      "layer": "internal",
+      "misuse": [
+        "using it standalone as generic text — that is typography",
+        "baking the input into it — the control is composed by field-group"
+      ],
+      "role": "field-label",
+      "samples": [
+        "the \"Email address\" label above an input",
+        "a required asterisk and helper text"
+      ]
+    },
+    {
+      "composes": [
+        "field-label",
+        "inline-status"
+      ],
+      "description": "One labelled form control assembly: a label, the control, and its validation/help message bound together.",
+      "layer": "internal",
+      "misuse": [
+        "using it to lay out unrelated controls — that is form",
+        "exposing the raw control without its label/status wiring"
+      ],
+      "role": "field-group",
+      "samples": [
+        "a labelled email field with error text",
+        "a labelled dropdown with a hint"
+      ]
+    },
+    {
+      "composes": [
+        "typography",
+        "icon"
+      ],
+      "description": "An in-flow status message (error/success/info) attached to a control or section, not a floating notification.",
+      "layer": "internal",
+      "misuse": [
+        "using it as a floating popup — that is transient-notification",
+        "using it for page-level alerts — that is a dialog/panel concern"
+      ],
+      "role": "inline-status",
+      "samples": [
+        "a red \"required\" message under a field",
+        "an inline \"saved\" confirmation"
+      ]
+    },
+    {
+      "composes": [
+        "container"
+      ],
+      "description": "A vertical/horizontal collection layout of homogeneous items with consistent spacing and optional separators.",
+      "layer": "internal",
+      "misuse": [
+        "using it for tabular row/column data — that is table",
+        "hand-rolling the item spacing per screen"
+      ],
+      "role": "list",
+      "samples": [
+        "a settings menu list",
+        "a feed of cards"
+      ]
+    },
+    {
+      "composes": [
+        "typography",
+        "container"
+      ],
+      "description": "A titled content region with a header, body, and optional actions area — the reusable \"card with a title and footer\" arrangement.",
+      "layer": "internal",
+      "misuse": [
+        "using it as a modal — a modal is a panel floated in an overlay-host (that is dialog)",
+        "using it as a bare box with no title/structure — that is container"
+      ],
+      "role": "panel",
+      "samples": [
+        "a settings section card",
+        "a summary panel with a title and action button"
+      ]
+    },
+    {
+      "composes": [
+        "typography"
+      ],
+      "description": "A single selectable tab within a tab strip, carrying its selected/active state and a11y wiring.",
+      "layer": "internal",
+      "misuse": [
+        "using it outside a tabs composite",
+        "using it as a generic button — that is action-trigger"
+      ],
+      "role": "tab-item",
+      "samples": [
+        "one tab in a settings tab bar"
+      ]
+    },
+    {
+      "composes": [
+        "link",
+        "icon"
+      ],
+      "description": "A single segment of a breadcrumb trail: a link (or current-page text) plus its separator.",
+      "layer": "internal",
+      "misuse": [
+        "using it standalone — it belongs to breadcrumb",
+        "making the current page a link"
+      ],
+      "role": "breadcrumb-item",
+      "samples": [
+        "one \"Settings\" segment in a breadcrumb"
+      ]
+    },
+    {
+      "composes": [
+        "link",
+        "icon"
+      ],
+      "description": "A single entry in a navigation menu: an icon+label link carrying active state.",
+      "layer": "internal",
+      "misuse": [
+        "using it outside navigation-menu",
+        "performing an action instead of navigating — that is action-trigger"
+      ],
+      "role": "navigation-menu-item",
+      "samples": [
+        "one item in a sidebar nav"
+      ]
+    },
+    {
+      "composes": [
+        "action-trigger",
+        "typography"
+      ],
+      "description": "A page/offset navigation control for any paged collection — deliberately agnostic to what is being paged (table, list, gallery).",
+      "layer": "internal",
+      "misuse": [
+        "coupling it to a table specifically — it pages anything",
+        "using it for tab switching — that is tabs"
+      ],
+      "role": "pagination",
+      "samples": [
+        "prev/next + page numbers under a table",
+        "load-more paging under a card grid"
+      ]
+    },
+    {
+      "composes": [],
+      "description": "The internal interactive control seam: the token-deriving atom that owns a focusable/pressable control element (button-like) with hover, focus-visible and pressed affordances, and NOTHING else — no label, no icon, no variant identity. It exists because externals cannot value-import the raw element primitive (EUI011); a composite that needs a real interactive control composes THIS to obtain one (action-trigger composes it directly; roles like pagination and upload-input get it transitively through action-trigger). It is not screen-facing and carries no button identity of its own.",
+      "layer": "internal",
+      "misuse": [
+        "using it as the screen-facing button — that is action-trigger (which composes this)",
+        "giving it a label/variant identity — those belong to action-trigger",
+        "using it to navigate — that is link"
+      ],
+      "role": "interactive-affordance",
+      "samples": [
+        "the focusable pressable control inside a primary button",
+        "the pressable control inside a pagination next-page control"
+      ]
+    },
+    {
+      "composes": [
+        "interactive-affordance",
+        "typography",
+        "icon"
+      ],
+      "description": "The single actionable control a screen uses to run an action (submit, open, confirm): a label/icon over the interactive-affordance pressable seam. All button variants (primary/secondary/ghost/danger) are one role with a bounded variant prop.",
+      "layer": "external",
+      "misuse": [
+        "making a second button component per style — variants belong to one role",
+        "using it to navigate — that is link"
+      ],
+      "role": "action-trigger",
+      "samples": [
+        "a primary \"Save\" button",
+        "a ghost icon button",
+        "a destructive \"Delete\" button"
+      ]
+    },
+    {
+      "composes": [
+        "overlay-host",
+        "panel",
+        "action-trigger"
+      ],
+      "description": "The screen-facing modal: a panel (title/body/actions) floated in an overlay-host configured centered with its scrim on. Confirmation, alert, and prompt are ONE dialog with a bounded variant + actions, never separate look-alikes.",
+      "layer": "external",
+      "misuse": [
+        "building ConfirmationDialog and AlertDialog as two components — they are one dialog with different actions",
+        "reaching past it into overlay-host from a screen"
+      ],
+      "role": "dialog",
+      "samples": [
+        "a confirm-delete dialog",
+        "an alert with one dismiss button",
+        "a prompt with input"
+      ]
+    },
+    {
+      "composes": [
+        "panel"
+      ],
+      "description": "The screen-facing titled content region (title, body, actions) a screen drops in directly, wrapping the internal panel arrangement.",
+      "layer": "external",
+      "misuse": [
+        "using it as a modal — that is dialog",
+        "reaching into the internal panel from a screen instead of using this"
+      ],
+      "role": "panel-surface",
+      "samples": [
+        "a dashboard summary card",
+        "a titled settings section on a page"
+      ]
+    },
+    {
+      "composes": [
+        "field-group",
+        "action-trigger"
+      ],
+      "description": "A composite that assembles multiple field-groups and submit actions into a coherent, validated data-entry surface.",
+      "layer": "external",
+      "misuse": [
+        "laying out a single field — that is field-group",
+        "putting non-input content-layout concerns in it"
+      ],
+      "role": "form",
+      "samples": [
+        "a sign-in form",
+        "a multi-field profile editor"
+      ]
+    },
+    {
+      "composes": [
+        "action-trigger",
+        "inline-status",
+        "progress"
+      ],
+      "description": "A file-upload composite: a trigger, selected-file state, progress, and validation status.",
+      "layer": "external",
+      "misuse": [
+        "using a raw file input at a call site",
+        "treating it as a generic text field — that is text-input"
+      ],
+      "role": "upload-input",
+      "samples": [
+        "a drag-and-drop file dropzone",
+        "an attach-file button with a progress bar"
+      ]
+    },
+    {
+      "composes": [
+        "typography",
+        "pagination"
+      ],
+      "description": "A tabular data composite: columns, rows, headers, and optional sorting/paging over structured records.",
+      "layer": "external",
+      "misuse": [
+        "using it for a non-tabular collection — that is list",
+        "building a bespoke grid of divs instead of this"
+      ],
+      "role": "table",
+      "samples": [
+        "a transactions table",
+        "a sortable users list with columns"
+      ]
+    },
+    {
+      "composes": [
+        "tab-item"
+      ],
+      "description": "A tab-switching composite: a strip of tab-items and the panel region they switch between.",
+      "layer": "external",
+      "misuse": [
+        "using it to page a collection — that is pagination",
+        "building tab items outside this"
+      ],
+      "role": "tabs",
+      "samples": [
+        "a settings screen with General/Security/Billing tabs"
+      ]
+    },
+    {
+      "composes": [
+        "navigation-menu-item"
+      ],
+      "description": "A grouped navigation composite: a set of navigation-menu-items with active-state coordination.",
+      "layer": "external",
+      "misuse": [
+        "using it for a breadcrumb trail — that is breadcrumb",
+        "using it as a generic list — that is list"
+      ],
+      "role": "navigation-menu",
+      "samples": [
+        "a primary sidebar nav",
+        "a top-bar section menu"
+      ]
+    },
+    {
+      "composes": [
+        "breadcrumb-item"
+      ],
+      "description": "A breadcrumb trail composite showing the path to the current location as a sequence of breadcrumb-items.",
+      "layer": "external",
+      "misuse": [
+        "using it as primary navigation — that is navigation-menu",
+        "making the current page clickable"
+      ],
+      "role": "breadcrumb",
+      "samples": [
+        "Home / Settings / Security"
+      ]
+    },
+    {
+      "composes": [
+        "navigation-menu",
+        "container"
+      ],
+      "description": "A screen-region shell docked to a side, hosting navigation and secondary content, with collapse behavior.",
+      "layer": "external",
+      "misuse": [
+        "using it as a modal drawer with an overlay — that is a dialog concern",
+        "putting primary page content in it"
+      ],
+      "role": "sidebar",
+      "samples": [
+        "a collapsible left app sidebar"
+      ]
+    },
+    {
+      "composes": [
+        "container",
+        "typography"
+      ],
+      "description": "The top region shell of a screen or app: title/branding, primary actions, and top navigation.",
+      "layer": "external",
+      "misuse": [
+        "using it as a panel title — that is panel",
+        "using it for the bottom region — that is footer"
+      ],
+      "role": "header",
+      "samples": [
+        "an app top bar",
+        "a page header with title and actions"
+      ]
+    },
+    {
+      "composes": [
+        "container",
+        "typography"
+      ],
+      "description": "The bottom region shell of a screen or app: secondary links, legal text, status.",
+      "layer": "external",
+      "misuse": [
+        "using it for panel actions — that is panel",
+        "putting primary navigation in it — that is navigation-menu"
+      ],
+      "role": "footer",
+      "samples": [
+        "an app footer with copyright and links"
+      ]
+    },
+    {
+      "composes": [
+        "typography",
+        "icon"
+      ],
+      "description": "A transient, auto-dismissing notification floating over the UI, not tied to a specific control.",
+      "layer": "external",
+      "misuse": [
+        "using it for an inline field error — that is inline-status",
+        "using it for a blocking decision — that is dialog"
+      ],
+      "role": "toast",
+      "samples": [
+        "a \"Saved successfully\" toast",
+        "an error toast after a failed request"
+      ]
+    },
+    {
+      "composes": [
+        "overlay-host",
+        "typography"
+      ],
+      "description": "The screen-facing hover/focus hint: a small text label floated in an overlay-host anchored to an element, with no scrim. A tiny label only — richer or interactive content is a popover.",
+      "layer": "external",
+      "misuse": [
+        "putting interactive content in it — that is popover",
+        "using it for persistent status — that is inline-status"
+      ],
+      "role": "tooltip",
+      "samples": [
+        "a hint on an icon button",
+        "a definition on a truncated label"
+      ]
+    },
+    {
+      "composes": [
+        "overlay-host",
+        "panel"
+      ],
+      "description": "The screen-facing anchored surface: panel content (supplementary text, or interactive controls like a menu or quick-edit) floated in an overlay-host anchored to a trigger, with the scrim optional. Scrimless and hover/focus-revealed for supplementary content; scrimmed and click-dismissed for interactive content — ONE popover with bounded scrim/reveal options.",
+      "layer": "external",
+      "misuse": [
+        "using it for a plain non-interactive text label — that is tooltip",
+        "using it as a full, always-modal centered surface — that is dialog",
+        "reaching past it into overlay-host from a screen"
+      ],
+      "role": "popover",
+      "samples": [
+        "a hover/focus field-help popover over a settings row",
+        "a filter menu popover",
+        "a quick-edit popover"
+      ]
+    }
+  ],
+  "roleJudge": {
+    "enabled": true,
+    "model": "",
+    "rules": [
+      "R1. REJECT if an existing role already does this job. Judge by INTENT and behavior, not by name or wording — a differently named role that serves the same purpose already covers it.",
+      "R2. REJECT if the proposal differs from an existing role only by VISUAL STYLE, THEME, SIZE, or VARIANT (e.g. \"primary/secondary/danger\", \"small/large\", \"dark\"). Those are bounded PROPS on the existing role, never a new role.",
+      "R3. REJECT if the proposal is a RENAME or thin synonym of an existing role (e.g. \"confirmation-dialog\" when \"dialog\" exists), or a PROXY that would just forward to one existing role while adding no structure of its own.",
+      "R4. REJECT if the job could be served by an existing role plus a bounded prop or a small enumerated option. A new role is justified ONLY when no existing role can do it that way.",
+      "R5. Otherwise ACCEPT: the proposal is a distinct semantic job with its own structure that no existing role covers, and its layer (primitive = the raw element seam only, carries no role; internal = a token-deriving semantic atom/glue composing the raw seam; external = a hard-wired named composition a screen drops in) fits that job.",
+      "R6. When genuinely uncertain after R1..R5, DEFAULT TO REJECT — a wrongly accepted role is permanent drift; a wrongly rejected one is one message to reconsider."
+    ],
+    "timeoutMs": 20000
+  },
+  "schemaVersion": 1,
+  "sessionStartContext": ""
+}

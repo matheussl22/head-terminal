@@ -1,0 +1,25 @@
+{
+  "authorizationText": "This project authorizes autonomous work: proceed on reversible actions; use AskUserQuestion only for irreversible/destructive actions or genuine forks; the right way over the easy way; never silently skip a request or gate.",
+  "authorize": false,
+  "bannedEasyRoutes": [],
+  "claimStaleSeconds": 600,
+  "dashboardPort": 0,
+  "dashboardShare": false,
+  "extraDestructiveRoutes": [],
+  "extraRightRoutes": [],
+  "fenceMode": "enforce",
+  "judgeModel": "claude-fable-5",
+  "judgeTimeoutSeconds": 25,
+  "milestones": [],
+  "mode": "report",
+  "pmWriteAllow": [
+    "docs/",
+    ".ust/",
+    "*.md"
+  ],
+  "programId": "",
+  "projects": {},
+  "reportIntervalSeconds": 900,
+  "schemaVersion": 1,
+  "stallReports": 1
+}

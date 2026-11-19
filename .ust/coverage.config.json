@@ -1,0 +1,13 @@
+{
+  "attributionFile": ".ust/coverage/attribution.jsonl",
+  "ignore": [],
+  "inventoryExcludeDirs": [],
+  "jaccardThreshold": 0.8,
+  "maxInventoryFiles": 3000,
+  "minAttributionRatio": 0.5,
+  "mode": "enforce",
+  "redundancyComplexityCeiling": 5,
+  "requiresTestPaths": [],
+  "schemaVersion": 1,
+  "valuelessExempt": []
+}
