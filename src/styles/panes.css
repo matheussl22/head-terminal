@@ -166,6 +166,10 @@
   opacity: 0.7;
 }
 
+/* A size container of its own: the buttons on the right take what their
+   tier gives them and the title gets the rest, so the conversation name can
+   leave when what is left is too little (see the "pane-title" query) —
+   whatever made it little: a narrow pane or a wide "Aguardando" chip. */
 .terminal-pane-header__title {
   display: inline-flex;
   align-items: center;
@@ -173,6 +177,7 @@
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
+  container: pane-title / inline-size;
 }
 
 /* Agent chip: flat, tinted per agent so two panes side by side tell apart */
@@ -628,33 +633,32 @@
 /* Responsive header. The pane shell is a size container ("pane"), so each
    pane lays out its own header for its own width — a 10-column grid and a
    single wide pane side by side each get what fits. Widths are the pane's
-   inner width (its box minus the 1px border on each side):
-     ≥ 800  everything inline, as it always was; no "⋯"
-     < 800  split / restart / minimize move to "⋯", and so does the
-            "permissão total" shield unless it is lit or pending
-     < 700  the branch pill leaves (tooltip + menu header)
-     < 560  folder and history leave; the status keeps its word only when it
-            asks for the user; "ctx 42%" becomes "42%"
+   inner width (its box minus the 1px border on each side). The buttons win
+   over the text: the branch, the folder and the status word leave before
+   any button does, and the conversation name only gets what the buttons
+   leave over (it shrinks with an ellipsis, then leaves — "pane-title").
+     ≥ 800  everything inline; no "⋯"
+     < 800  "⋯" appears; the branch pill leaves (tooltip + menu header);
+            "ctx 42%" becomes "42%"
+     < 680  folder, history and the idle mic leave; the status keeps its
+            word only when it asks for the user
+     < 500  restart and the "permissão total" shield (unless lit or
+            pending) move to "⋯"
+     < 440  split below / beside move to "⋯"
      < 380  status is the glyph alone (the frame still tints for waiting)
+     < 340  minimize moves to "⋯"
      < 300  expand, ctx and the lit shield leave; tighter spacing
      < 240  close leaves (it is the last item of "⋯")
-     < 180  the conversation name leaves
    Down to ~120px the agent chip, the short label, the status glyph and the
    "⋯" always fit. */
 @container pane (width < 800px) {
-  .terminal-pane-header [data-pane-action="bypass"]:not(
-      .terminal-pane-header__action--on,
-      .terminal-pane-header__action--pending
-    ),
-  .terminal-pane-header [data-pane-action="split-v"],
-  .terminal-pane-header [data-pane-action="split-h"],
-  .terminal-pane-header [data-pane-action="restart"],
-  .terminal-pane-header [data-pane-action="minimize"] {
-    display: none;
-  }
-
   .terminal-pane-header__more {
     display: inline-flex;
+  }
+
+  .terminal-pane-header__branch,
+  .terminal-pane-header__context-prefix {
+    display: none;
   }
 
   .terminal-pane-header__cwd {
@@ -662,20 +666,10 @@
   }
 }
 
-@container pane (width < 700px) {
-  .terminal-pane-header__branch {
-    display: none;
-  }
-}
-
-@container pane (width < 560px) {
+@container pane (width < 680px) {
   .terminal-pane-header__cwd,
   .terminal-pane-header [data-pane-action="history"],
   .terminal-pane-header__mic-slot:not(:has(.terminal-pane-header__mic--recording, .terminal-pane-header__mic--transcribing)) {
-    display: none;
-  }
-
-  .terminal-pane-header__context-prefix {
     display: none;
   }
 
@@ -714,6 +708,23 @@
   }
 }
 
+@container pane (width < 500px) {
+  .terminal-pane-header [data-pane-action="bypass"]:not(
+      .terminal-pane-header__action--on,
+      .terminal-pane-header__action--pending
+    ),
+  .terminal-pane-header [data-pane-action="restart"] {
+    display: none;
+  }
+}
+
+@container pane (width < 440px) {
+  .terminal-pane-header [data-pane-action="split-v"],
+  .terminal-pane-header [data-pane-action="split-h"] {
+    display: none;
+  }
+}
+
 @container pane (width < 380px) {
   .terminal-pane-header .terminal-pane-header__status {
     min-width: 0;
@@ -729,6 +740,12 @@
     height: 1px;
     overflow: hidden;
     clip-path: inset(50%);
+  }
+}
+
+@container pane (width < 340px) {
+  .terminal-pane-header [data-pane-action="minimize"] {
+    display: none;
   }
 }
 
@@ -760,9 +777,12 @@
   }
 }
 
-/* Out of the flow rather than display:none — the history list opened from
-   "⋯" is a fixed popup inside this group and has to stay renderable. */
-@container pane (width < 180px) {
+/* The conversation name leaves once the title has too little left for it to
+   be more than a sliver; the status tooltip and the "⋯" header name the
+   conversation then. Out of the flow rather than display:none — the history
+   list opened from "⋯" is a fixed popup inside this group and has to stay
+   renderable. */
+@container pane-title (width < 130px) {
   .terminal-pane-header:not(.terminal-pane-header--renaming)
     .terminal-pane-header__conversation-group {
     position: absolute;

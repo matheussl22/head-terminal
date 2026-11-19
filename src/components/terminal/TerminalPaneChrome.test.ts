@@ -125,7 +125,7 @@ describe("TerminalPaneHeader", () => {
   }
 
   it('restarts on a new conversation from the ⋯ "Reiniciar com nova conversa"', async () => {
-    // A narrow pane (< 800px) has no inline restart button. The menu entry
+    // A narrow pane (< 500px) has no inline restart button. The menu entry
     // called restartPane(pane) with no options, which keeps a restored or
     // resumed pane on its old conversation (--resume <old id>).
     hiddenSelectors = ['[data-pane-action="restart"]'];
