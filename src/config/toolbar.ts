@@ -8,6 +8,9 @@ export const BRAINSTORM_SHORTCUT = "F10";
 export const BRAINSTORM_END_SHORTCUT = "F11";
 /** Terminais ⇄ Bots (see src/core/view-mode.ts). */
 export const VIEW_SWITCH_SHORTCUT = "Ctrl+Shift+B";
+/** Shows or hides the viewer dock (see src/core/preview-store.ts). Not
+ * Ctrl+Shift+V: that pastes into a terminal. */
+export const PREVIEW_SHORTCUT = "Ctrl+Shift+E";
 
 export interface ToolbarCommand {
   id: string;

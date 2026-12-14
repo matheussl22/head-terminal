@@ -6,7 +6,22 @@
 // preconditions the UI cannot automate (a project folder comes from a native
 // dialog; the live teams are built with saveBot).
 //
-//   node --experimental-websocket scripts/e2e-bots-win.mjs [--only=ui,team,parallel,steer,watch] [--force-alongside]
+//   node --experimental-websocket scripts/e2e-bots-win.mjs [--only=<ids>] [--force-alongside]
+//
+// Scenarios (ids for --only, comma-separated):
+//   ui            Bots view through the UI, no LLM.
+//   team          live: a master builds a team.
+//   parallel      live: two children work at the same time, live log, image.
+//   steer         live: a message sent mid-turn is queued, then delivered.
+//   watch         live: a delegated task can be followed as it runs.
+//   preview       viewer dock, no LLM: browser tab on a local test server,
+//                 _blank → new tab, back/forward/reload, capture, Ctrl+click
+//                 on a terminal link, image/text/3D model files, resize,
+//                 toggle keeps tabs, switching views with the dock open.
+//   preview-bots  viewer dock from a bot's file, no LLM: the bots' saved state
+//                 is written before boot with a finished task and its image.
+//   preview-live  live: the master opens a page in the viewer, captures it and
+//                 says the square's colour.
 //
 // Run from the repo root (spawnDev runs `npm run dev` in the cwd). With the
 // user's dev app open on the same worktree, run from a mirror folder instead
@@ -35,12 +50,14 @@
 // screenshots, report.json, debug.log, and per scenario its app.log and the
 // project folder (what the bots produced). userData is deleted when the
 // scenario passed and kept when it failed.
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
-import { readdir, readFile, rm, writeFile, mkdir } from "node:fs/promises";
+import { readdir, readFile, rm, stat, writeFile, mkdir } from "node:fs/promises";
+import { createServer } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { deflateSync, inflateSync } from "node:zlib";
 
 import {
   PROJECT_DIR,
@@ -55,8 +72,8 @@ import {
 
 // ─── Configuration ──────────────────────────────────────────────────────────
 
-const SCENARIOS = ["ui", "team", "parallel", "steer", "watch"];
-const LIVE = new Set(["team", "parallel", "steer", "watch"]);
+const SCENARIOS = ["ui", "team", "parallel", "steer", "watch", "preview", "preview-bots", "preview-live"];
+const LIVE = new Set(["team", "parallel", "steer", "watch", "preview-live"]);
 
 /** Its own CDP port (not the harness's 9339), so it can run next to the
  * other E2E scripts and next to the user's dev app. */
@@ -94,8 +111,9 @@ const TEXTURAS_INSTRUCTIONS = [
 
 const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 
-/** Every data-testid of the contract; each scenario reports which it never saw. */
-const CONTRACT = [
+/** Every data-testid of the Bots contract; each scenario reports which of
+ * its contracts' ids it never saw. */
+const BOTS_CONTRACT = [
   "view-switch-terminals", "view-switch-bots",
   "project-picker", "project-option", "project-open",
   "bot-row", "new-master", "new-child",
@@ -107,6 +125,38 @@ const CONTRACT = [
   "usage-panel", "usage-account", "bot-usage",
   "task-activity", "bot-activity",
 ];
+
+/** The viewer dock (src/types/preview.ts, src/components/preview/). Never
+ * clicked: preview-devtools (opens a window) and preview-external (the
+ * user's own browser). */
+const PREVIEW_CONTRACT = [
+  "preview-dock", "preview-toggle", "preview-resize", "preview-close", "preview-new-tab",
+  "preview-tab", "preview-tab-close",
+  "preview-address", "preview-back", "preview-forward", "preview-reload", "preview-devtools",
+  "preview-external", "preview-webview",
+  "preview-image", "preview-video", "preview-audio", "preview-text", "preview-error",
+  "preview-model", "preview-model-texture", "preview-model-wireframe",
+  "preview-follow", "preview-gallery", "preview-gallery-item", "bot-preview-toggle",
+];
+
+const SCENARIO_CONTRACT = {
+  ui: BOTS_CONTRACT,
+  team: BOTS_CONTRACT,
+  parallel: BOTS_CONTRACT,
+  steer: BOTS_CONTRACT,
+  watch: BOTS_CONTRACT,
+  // The gallery and the chat's own toggle are preview-bots' business.
+  preview: PREVIEW_CONTRACT.filter((testid) => !["preview-gallery-item", "bot-preview-toggle"].includes(testid)),
+  "preview-bots": [
+    "view-switch-bots", "bot-row", "bot-chat", "task-card", "chat-item", "chat-file",
+    "preview-dock", "preview-toggle", "preview-tab", "preview-image",
+    "preview-follow", "preview-gallery", "preview-gallery-item", "bot-preview-toggle",
+  ],
+  "preview-live": [
+    "bot-row", "bot-chat", "chat-item", "composer-input", "composer-send", "bot-activity",
+    "preview-dock", "preview-tab", "preview-webview", "preview-model",
+  ],
+};
 
 const STAMP = new Date().toISOString().replace(/[-:]/gu, "").replace("T", "-").slice(0, 15);
 const OUT = join(tmpdir(), `head-terminal-e2e-bots-${STAMP}`);
@@ -308,8 +358,10 @@ function summarizeDump(dump) {
  * topmost thing at its centre? `arm` also listens for the click to come. */
 function clickProbe(visibleSpec, arm) {
   return `(() => {
-    const el = __one(${S(visibleSpec)});
-    if (!el) return { ok: false, why: "não encontrado ou invisível" };
+    const host = __one(${S(visibleSpec)});
+    const inner = ${JSON.stringify(visibleSpec.inner ?? null)};
+    const el = host && inner ? host.querySelector(inner) || null : host;
+    if (!el) return { ok: false, why: host ? "sem " + inner + " dentro" : "não encontrado ou invisível" };
     if (el.disabled || el.getAttribute("aria-disabled") === "true") return { ok: false, why: "desabilitado" };
     el.scrollIntoView({ block: "nearest", inline: "nearest" });
     const r = el.getBoundingClientRect();
@@ -321,11 +373,14 @@ function clickProbe(visibleSpec, arm) {
     const hit = document.elementFromPoint(x, y);
     if (!hit || !(hit === el || el.contains(hit))) return { ok: false, why: "coberto por " + __desc(hit) };
     if (${arm ? "true" : "false"}) {
-      window.__e2eClickSpec = ${S(visibleSpec)};
+      window.__e2eClickSpec = ${S({ ...visibleSpec, inner: undefined })};
       window.__e2eClickEl = el;
       window.__e2eClickHit = null;
       if (window.__e2eClickListener) document.removeEventListener("click", window.__e2eClickListener, true);
-      window.__e2eClickListener = (event) => { window.__e2eClickHit = event.target; };
+      window.__e2eClickListener = (event) => {
+        window.__e2eClickHit = event.target;
+        window.__e2eClickOwner = event.target && event.target.closest ? event.target.closest("[data-testid]") : null;
+      };
       document.addEventListener("click", window.__e2eClickListener, true);
     }
     return { ok: true, x, y };
@@ -343,10 +398,32 @@ function makeCtx({ rec, cdp, dir, logPath, pageId }) {
     pageId,
     projectDir: join(dir, "project"),
     seen: new Set(),
+    /** Run when the scenario ends, pass or fail (servers…). */
+    cleanup: [],
+    /** What the scenario's beforeBoot prepared. */
+    seed: null,
 
     warn(message) {
       rec.warnings.push(message);
       debug(`[${rec.id}] AVISO ${message}`);
+    },
+
+    /** A check that fails the scenario at its end but lets the rest run:
+     * one broken detail must not hide the steps after it. */
+    expect(ok, message) {
+      if (ok) return true;
+      rec.failures.push(message);
+      debug(`[${rec.id}] FALHA (segue) ${message}`);
+      return false;
+    },
+
+    /** Real key presses, one character at a time (xterm reads keydown and
+     * keypress, not Input.insertText). */
+    async typeKeys(text) {
+      for (const ch of text) {
+        await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: ch, text: ch, unmodifiedText: ch });
+        await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: ch });
+      }
     },
 
     async ev(body, awaitPromise = false) {
@@ -463,7 +540,8 @@ function makeCtx({ rec, cdp, dir, logPath, pageId }) {
         const hit = window.__e2eClickHit;
         document.removeEventListener("click", window.__e2eClickListener, true);
         window.__e2eClickListener = null;
-        const same = (node) => node && hit && (node === hit || node.contains(hit));
+        const owner = window.__e2eClickOwner;
+        const same = (node) => node && hit && (node === hit || node.contains(hit) || (owner && node === owner));
         return {
           clicked: Boolean(hit),
           landed: Boolean(same(el) || __all(window.__e2eClickSpec).some(same)),
@@ -539,12 +617,68 @@ function makeCtx({ rec, cdp, dir, logPath, pageId }) {
     },
 
     async key(key) {
-      const KEYS = { Escape: 27, ArrowRight: 39, ArrowLeft: 37, ArrowUp: 38, ArrowDown: 40 };
+      const KEYS = { Escape: 27, ArrowRight: 39, ArrowLeft: 37, ArrowUp: 38, ArrowDown: 40, Enter: 13 };
       const vk = KEYS[key];
       if (!vk) throw new Error(`tecla sem mapa: ${key}`);
       const base = { key, code: key, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk };
-      await cdp.send("Input.dispatchKeyEvent", { type: "rawKeyDown", ...base });
+      if (key === "Enter") {
+        await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", ...base, text: "\r", unmodifiedText: "\r" });
+      } else {
+        await cdp.send("Input.dispatchKeyEvent", { type: "rawKeyDown", ...base });
+      }
       await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", ...base });
+    },
+
+    /** Raw mouse at page coordinates; `modifiers`: Alt 1, Ctrl 2, Meta 4, Shift 8. */
+    async mouse(type, x, y, { button = "none", buttons = 0, modifiers = 0, clickCount = 0 } = {}) {
+      await cdp.send("Input.dispatchMouseEvent", { type, x, y, button, buttons, modifiers, clickCount });
+    },
+
+    /** Presses on the element's centre (it must be hittable) and drags it by
+     * dx/dy in steps, like a hand would. Returns where it started. */
+    async drag(spec, dx, dy, { steps = 12 } = {}) {
+      const start = await ctx.waitFor(
+        `${describe(spec)} arrastável (visível, sem nada por cima)`,
+        clickProbe({ ...spec, visible: true }, false),
+        { predicate: (value) => value?.ok === true, timeout: 10_000 },
+      );
+      const { x, y } = start;
+      await ctx.mouse("mouseMoved", x, y);
+      await ctx.mouse("mousePressed", x, y, { button: "left", buttons: 1, clickCount: 1 });
+      for (let i = 1; i <= steps; i += 1) {
+        await ctx.mouse("mouseMoved", Math.round(x + (dx * i) / steps), Math.round(y + (dy * i) / steps), {
+          button: "left",
+          buttons: 1,
+        });
+      }
+      await ctx.mouse("mouseReleased", x + dx, y + dy, { button: "left", buttons: 0, clickCount: 1 });
+      return { x, y };
+    },
+
+    /** A PNG of one rectangle of the page (CSS pixels). */
+    async cropShot(rect) {
+      const clip = {
+        x: Math.max(0, rect.x),
+        y: Math.max(0, rect.y),
+        width: Math.max(1, rect.width),
+        height: Math.max(1, rect.height),
+        scale: 1,
+      };
+      const { data } = await withTimeout(
+        cdp.send("Page.captureScreenshot", { format: "png", clip }),
+        15_000,
+        "Page.captureScreenshot (recorte)",
+      );
+      return Buffer.from(data, "base64");
+    },
+
+    /** Saves a PNG the test made among the screenshots. */
+    async saveImage(name, bytes) {
+      shotCounter += 1;
+      const file = join(OUT, `${String(shotCounter).padStart(3, "0")}-${rec.id}-${slug(name)}.png`);
+      await writeFile(file, bytes);
+      rec.screenshots.push(basename(file));
+      return file;
     },
 
     async shot(name, { dump = true } = {}) {
@@ -704,6 +838,29 @@ async function assertOwnVite(rec, childPid) {
       + "provavelmente o app dev do usuário. Rode do espelho com o Vite em outra porta.",
     );
   }
+}
+
+/** The shells (pwsh, powershell, cmd, bash) running under the app we
+ * spawned, by "name#pid". The cmd.exe of npm/forge are among them. */
+async function shellsUnder(rootPid) {
+  const raw = await powershell(
+    "(@(Get-CimInstance Win32_Process | ForEach-Object { '' + $_.ProcessId + ':' + $_.ParentProcessId + ':' + $_.Name })) -join ','",
+  );
+  const procs = raw.split(",").map((item) => {
+    const [pid, ppid, name] = item.split(":");
+    return { pid: Number(pid), ppid: Number(ppid), name: name ?? "" };
+  });
+  const parent = new Map(procs.map((proc) => [proc.pid, proc.ppid]));
+  const under = (pid) => {
+    for (let current = pid, hops = 0; current && hops < 64; hops += 1) {
+      if (current === rootPid) return true;
+      current = parent.get(current);
+    }
+    return false;
+  };
+  return procs
+    .filter((proc) => /^(pwsh|powershell|cmd|bash|wsl)\.exe$/iu.test(proc.name) && under(proc.pid))
+    .map((proc) => `${proc.name}#${proc.pid}`);
 }
 
 async function waitPortGone(deadlineMs = 15_000) {
@@ -1555,6 +1712,96 @@ async function liveCheck(ctx, team, taskId) {
   return out;
 }
 
+/**
+ * "Acompanhar", on: with the Texturas chat open, the dock closed and the
+ * keyboard in its composer, the image its task makes comes up in the dock
+ * by itself, and the keyboard stays where it was. Waits in that chat until
+ * the task ends (or `deadline`).
+ */
+async function followOnCheck(ctx, team, taskId, deadline) {
+  const out = { taskId };
+  const chat = T("bot-chat", { botId: team.texturas.id }, { visible: true });
+  out.followWasOn = await ctx
+    .ev(`import("/src/core/preview-store.ts").then((m) => m.usePreviewStore.getState().follow)`, true)
+    .catch(() => null);
+  if (out.followWasOn === false) {
+    ctx.warn("o Acompanhar estava desligado no começo do parallel; liguei pelo preview-follow");
+    await openDock(ctx);
+    await ctx.click(T("preview-follow", {}, { within: DOCK }));
+  }
+  if ((await ctx.count(DOCK)) > 0) {
+    await ctx.click(T("bot-preview-toggle", {}, { within: chat }), { label: "bot-preview-toggle (fechar o dock)" });
+    await ctx.waitGone(T("preview-dock"), "dock fechado antes de o Texturas terminar");
+  }
+  await ctx.click(T("composer-input", {}, { within: chat }), { label: "compositor do Texturas (foco)" });
+  out.composerFocusedBefore = (await ctx.ev(`document.activeElement && document.activeElement.getAttribute("data-testid")`)) === "composer-input";
+  // Where the keyboard is, every second while the task runs: if it leaves
+  // the composer, this says when and to what (the dock opening, or before).
+  out.focusTrail = [];
+  const focusNow = `(() => { const a = document.activeElement; return a ? (a.getAttribute("data-testid") || a.tagName) : null; })()`;
+  while (Date.now() < deadline) {
+    const focusAt = await ctx.ev(focusNow).catch(() => null);
+    if (out.focusTrail.at(-1)?.focus !== focusAt) out.focusTrail.push({ t: Date.now(), focus: focusAt });
+    const task = (await ctx.state()).tasks[taskId];
+    if (task && task.status !== "running") {
+      out.taskStatus = task.status;
+      out.taskFiles = task.files.map((file) => `${file.kind}:${basename(file.path)}`);
+      break;
+    }
+    await delay(1_000);
+  }
+  if (!out.taskStatus) {
+    out.timedOut = true;
+    return out;
+  }
+  const endedAt = Date.now();
+  const probe = `(() => {
+    const tab = __all({ testid: "preview-tab" }).find((el) => el.getAttribute("data-active") === "true");
+    const img = __one({ testid: "preview-image", visible: true });
+    const active = document.activeElement;
+    return {
+      dock: __all(${S(DOCK)}).length > 0,
+      kind: tab ? tab.getAttribute("data-kind") : null,
+      follow: tab ? tab.getAttribute("data-follow") : null,
+      title: tab ? tab.getAttribute("data-title") : null,
+      image: img ? { complete: img.complete, w: img.naturalWidth } : null,
+      focus: active ? active.getAttribute("data-testid") || __desc(active) : null,
+    };
+  })()`;
+  const opened = await ctx.tryWait(probe, {
+    predicate: (value) => value.dock && value.kind === "image" && value.image?.complete && value.image.w > 0,
+    timeout: 15_000,
+    interval: 250,
+  });
+  out.opened = opened.ok ? opened.value : await ctx.ev(probe);
+  out.openedOk = opened.ok;
+  out.afterTaskMs = Date.now() - endedAt;
+  await ctx.shot("acompanhar-abriu");
+  return out;
+}
+
+/** "Acompanhar", off: on the master's chat (it follows the whole team), the
+ * switch off and the dock closed, before Modelagem's file comes. */
+async function armFollowOff(ctx, team) {
+  const masterChat = T("bot-chat", { botId: team.master.id }, { visible: true });
+  await selectBotRow(ctx, team.master.id, team.master.name);
+  await openDock(ctx);
+  const follow = T("preview-follow", {}, { within: DOCK });
+  const pressed = `(__one(${S({ ...follow, visible: true })}) || { getAttribute: () => null }).getAttribute("aria-pressed")`;
+  if ((await ctx.ev(pressed)) !== "false") await ctx.click(follow, { label: "preview-follow (desligar)" });
+  await ctx.waitFor("preview-follow desligado (aria-pressed=false)", pressed, { predicate: (value) => value === "false", timeout: 3_000 });
+  await ctx.click(T("bot-preview-toggle", {}, { within: masterChat }), { label: "bot-preview-toggle (fechar o dock)" });
+  await ctx.waitGone(T("preview-dock"), "dock fechado com o Acompanhar desligado");
+  return { armedAt: Date.now() };
+}
+
+/** With "Acompanhar" off, the file that just came must not open the dock. */
+async function verifyFollowOff(ctx) {
+  const opened = await ctx.tryWait(`__all(${S(DOCK)}).length > 0`, { timeout: 10_000, interval: 250 });
+  if (opened.ok) await ctx.shot("acompanhar-desligado-abriu");
+  return { verified: true, openedAnyway: opened.ok, tabs: opened.ok ? await tabSummary(ctx) : null };
+}
+
 async function scenarioParallel(ctx) {
   const { rec } = ctx;
   const team = await ctx.step("montar o time (API)", () => setupTeam(ctx));
@@ -1568,6 +1815,8 @@ async function scenarioParallel(ctx) {
     let maxDom = 0;
     let domParallel = null;
     let live = null;
+    let follow = null;
+    let followOff = null;
     let idleSince = null;
     let lastLog = 0;
     let errors = 0;
@@ -1601,7 +1850,13 @@ async function scenarioParallel(ctx) {
         const texRunning = tasks.find((task) => task.botId === team.texturas.id && task.status === "running");
         if (!live && texRunning && (maxDom >= 2 || Date.now() - texRunning.startedAt >= 8_000)) {
           live = await liveCheck(ctx, team, texRunning.id);
+          follow = await followOnCheck(ctx, team, texRunning.id, started + PARALLEL_TIMEOUT_MS);
           await selectBotRow(ctx, team.master.id, team.master.name);
+          continue;
+        }
+        const modelagemRunning = tasks.some((task) => task.botId === team.modelagem.id && task.status === "running");
+        if (follow && !followOff && modelagemRunning) {
+          followOff = await armFollowOff(ctx, team);
           continue;
         }
         const finished = (botId) => {
@@ -1609,7 +1864,8 @@ async function scenarioParallel(ctx) {
           return list.some((task) => task.status === "done") && !list.some((task) => task.status === "running");
         };
         if (finished(team.modelagem.id) && finished(team.texturas.id)) {
-          return { tasks, maxDom, domParallel, live, ms: Date.now() - started };
+          if (followOff && !followOff.verified) Object.assign(followOff, await verifyFollowOff(ctx));
+          return { tasks, maxDom, domParallel, live, follow, followOff, ms: Date.now() - started };
         }
         const busy = Boolean(st.conversations[team.master.id]?.running) || tasks.some((task) => task.status === "running");
         if (!busy) {
@@ -1653,6 +1909,42 @@ async function scenarioParallel(ctx) {
   rec.counts.stateOverlap = overlap;
   rec.counts.liveCheck = run.live;
   rec.counts.runMs = run.ms;
+  rec.counts.follow = run.follow;
+  rec.counts.followOff = run.followOff;
+
+  await ctx.step("Acompanhar (ligado e desligado)", async () => {
+    const follow = run.follow;
+    if (!follow) {
+      ctx.expect(false, "Acompanhar: não deu para observar o Texturas terminar com o chat dele aberto");
+    } else if (follow.timedOut) {
+      ctx.expect(false, "Acompanhar: a tarefa do Texturas não terminou a tempo");
+    } else {
+      ctx.expect(
+        follow.openedOk,
+        `Acompanhar ligado: a tarefa do Texturas terminou (${follow.taskStatus}, arquivos ${JSON.stringify(follow.taskFiles)}) `
+        + `e o dock não abriu sozinho com a imagem carregada em 15 s: ${JSON.stringify(follow.opened)}`,
+      );
+      if (follow.openedOk && follow.opened.follow !== "true") {
+        ctx.warn(`a aba aberta pelo Acompanhar não tem data-follow=true (título ${follow.opened.title})`);
+      }
+      if (follow.composerFocusedBefore) {
+        ctx.expect(
+          follow.opened.focus === "composer-input",
+          `o foco saiu do compositor quando o dock abriu sozinho (foco: ${follow.opened.focus})`,
+        );
+      } else {
+        ctx.warn("o clique no compositor do Texturas não deu foco a ele: a checagem de foco não vale");
+      }
+    }
+    if (!run.followOff) {
+      ctx.warn("não sobrou tarefa do Modelagem rodando depois do Texturas: o Acompanhar desligado não foi testado");
+    } else {
+      ctx.expect(
+        !run.followOff.openedAnyway,
+        `Acompanhar desligado: o dock abriu sozinho mesmo assim quando o Modelagem terminou (abas: ${JSON.stringify(run.followOff.tabs)})`,
+      );
+    }
+  });
 
   await ctx.step("paralelismo", async () => {
     if (run.maxDom < 2 && overlap.length === 0) {
@@ -2171,12 +2463,1239 @@ async function scenarioWatch(ctx) {
   }
 }
 
+// ─── Viewer (preview dock) ──────────────────────────────────────────────────
+
+const CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n += 1) {
+    let c = n;
+    for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(bytes) {
+  let c = 0xffffffff;
+  for (const byte of bytes) c = CRC_TABLE[(c ^ byte) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type, data) {
+  const head = Buffer.alloc(8);
+  head.writeUInt32BE(data.length, 0);
+  head.write(type, 4, "ascii");
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32(Buffer.concat([head.subarray(4), data])), 0);
+  return Buffer.concat([head, data, crc]);
+}
+
+/** A solid-colour 8-bit RGB PNG, built by hand. */
+function makeSolidPng(width, height, [r, g, b]) {
+  const row = Buffer.alloc(1 + width * 3);
+  for (let x = 0; x < width; x += 1) {
+    row[1 + x * 3] = r;
+    row[2 + x * 3] = g;
+    row[3 + x * 3] = b;
+  }
+  const raw = Buffer.concat(Array.from({ length: height }, () => row));
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header[8] = 8;
+  header[9] = 2;
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    pngChunk("IHDR", header),
+    pngChunk("IDAT", deflateSync(raw)),
+    pngChunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+/** Decodes an 8-bit, non-interlaced PNG (grey, grey+alpha, RGB, RGBA) —
+ * what Chromium's screenshots and Electron's capturePage write. */
+function decodePng(buffer) {
+  if (buffer.readUInt32BE(0) !== 0x89504e47) throw new Error("não é PNG");
+  let pos = 8;
+  let width = 0;
+  let height = 0;
+  let depth = 0;
+  let colorType = 0;
+  let interlace = 0;
+  const idat = [];
+  while (pos + 8 <= buffer.length) {
+    const length = buffer.readUInt32BE(pos);
+    const type = buffer.toString("ascii", pos + 4, pos + 8);
+    const data = buffer.subarray(pos + 8, pos + 8 + length);
+    if (type === "IHDR") {
+      width = data.readUInt32BE(0);
+      height = data.readUInt32BE(4);
+      depth = data[8];
+      colorType = data[9];
+      interlace = data[12];
+    } else if (type === "IDAT") {
+      idat.push(data);
+    } else if (type === "IEND") {
+      break;
+    }
+    pos += 12 + length;
+  }
+  const channels = { 0: 1, 2: 3, 4: 2, 6: 4 }[colorType];
+  if (depth !== 8 || interlace !== 0 || !channels) {
+    throw new Error(`PNG não suportado (profundidade ${depth}, cor ${colorType}, entrelaçado ${interlace})`);
+  }
+  const raw = inflateSync(Buffer.concat(idat));
+  const stride = width * channels;
+  const out = Buffer.alloc(height * stride);
+  let previous = Buffer.alloc(stride);
+  for (let y = 0; y < height; y += 1) {
+    const filter = raw[y * (stride + 1)];
+    const line = raw.subarray(y * (stride + 1) + 1, (y + 1) * (stride + 1));
+    const current = out.subarray(y * stride, (y + 1) * stride);
+    for (let x = 0; x < stride; x += 1) {
+      const a = x >= channels ? current[x - channels] : 0;
+      const b = previous[x];
+      const c = x >= channels ? previous[x - channels] : 0;
+      let value = line[x];
+      if (filter === 1) value += a;
+      else if (filter === 2) value += b;
+      else if (filter === 3) value += (a + b) >> 1;
+      else if (filter === 4) {
+        const p = a + b - c;
+        const pa = Math.abs(p - a);
+        const pb = Math.abs(p - b);
+        const pc = Math.abs(p - c);
+        value += pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+      }
+      current[x] = value & 0xff;
+    }
+    previous = current;
+  }
+  return { width, height, channels, data: out };
+}
+
+/** How varied an image is: its dominant colour, the share of pixels far
+ * from it, and how many are red (the test page's square). */
+function pixelStats(image) {
+  const { width, height, channels, data } = image;
+  const total = width * height;
+  const rgb = (index) => {
+    const offset = index * channels;
+    return channels <= 2
+      ? [data[offset], data[offset], data[offset]]
+      : [data[offset], data[offset + 1], data[offset + 2]];
+  };
+  const counts = new Map();
+  for (let i = 0; i < total; i += 1) {
+    const [r, g, b] = rgb(i);
+    const key = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  let dominantKey = 0;
+  let dominantCount = 0;
+  for (const [key, count] of counts) {
+    if (count > dominantCount) {
+      dominantKey = key;
+      dominantCount = count;
+    }
+  }
+  const dominant = [((dominantKey >> 10) & 31) << 3, ((dominantKey >> 5) & 31) << 3, (dominantKey & 31) << 3];
+  let differing = 0;
+  let red = 0;
+  for (let i = 0; i < total; i += 1) {
+    const [r, g, b] = rgb(i);
+    if (Math.abs(r - dominant[0]) > 24 || Math.abs(g - dominant[1]) > 24 || Math.abs(b - dominant[2]) > 24) differing += 1;
+    if (r > 180 && g < 80 && b < 80) red += 1;
+  }
+  return {
+    width,
+    height,
+    colors: counts.size,
+    dominant,
+    dominantShare: Number((dominantCount / total).toFixed(4)),
+    differingRatio: Number((differing / total).toFixed(4)),
+    redRatio: Number((red / total).toFixed(4)),
+    hash: createHash("sha1").update(data).digest("hex").slice(0, 12),
+  };
+}
+
+const PREVIEW_PAGE = `<!doctype html>
+<html><head><meta charset="utf-8"><title>E2E Preview</title></head>
+<body style="margin:0;background:#ffffff;font-family:sans-serif">
+<canvas id="quadro" width="480" height="480" style="display:block"></canvas>
+<p style="padding:8px"><a id="segunda" href="/segunda" target="_blank">Abrir a segunda página</a></p>
+<script>
+const g = document.getElementById("quadro").getContext("2d");
+g.fillStyle = "#ff0000";
+g.fillRect(40, 40, 400, 400);
+</script>
+</body></html>`;
+const PREVIEW_SECOND_PAGE = `<!doctype html>
+<html><head><meta charset="utf-8"><title>E2E Segunda</title></head>
+<body style="font-family:sans-serif"><h1>Segunda</h1></body></html>`;
+
+/** The test pages, on 127.0.0.1 and a free port; every request is logged. */
+async function startPreviewServer() {
+  const requests = [];
+  const server = createServer((request, response) => {
+    const path = request.url ?? "/";
+    requests.push({ path, at: Date.now() });
+    const send = (status, body, type = "text/html; charset=utf-8") => {
+      response.writeHead(status, { "content-type": type, "cache-control": "no-store" });
+      response.end(body);
+    };
+    if (path.startsWith("/segunda")) send(200, PREVIEW_SECOND_PAGE);
+    else if (path === "/" || path.startsWith("/?") || path.startsWith("/terminal")) send(200, PREVIEW_PAGE);
+    else if (path.startsWith("/favicon")) send(204, "");
+    else send(404, "não existe", "text/plain; charset=utf-8");
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const { port } = server.address();
+  const origin = `http://127.0.0.1:${port}`;
+  return {
+    port,
+    origin,
+    url: `${origin}/`,
+    requests,
+    hits: (prefix) => requests.filter((item) => item.path === prefix || item.path.startsWith(`${prefix}?`)).length,
+    close: () =>
+      new Promise((resolve) => {
+        server.closeAllConnections?.();
+        server.close(() => resolve());
+      }),
+  };
+}
+
+const CUBE_OBJ = [
+  "# Cubo E2E com UVs",
+  "o Cubo",
+  "v -1 -1 1", "v 1 -1 1", "v 1 1 1", "v -1 1 1",
+  "v -1 -1 -1", "v 1 -1 -1", "v 1 1 -1", "v -1 1 -1",
+  "vt 0 0", "vt 1 0", "vt 1 1", "vt 0 1",
+  "f 1/1 2/2 3/3 4/4", "f 6/1 5/2 8/3 7/4", "f 5/1 1/2 4/3 8/4",
+  "f 2/1 6/2 7/3 3/4", "f 4/1 3/2 7/3 8/4", "f 5/1 6/2 2/3 1/4",
+  "",
+].join("\n");
+const TEXT_MARKER = "Visualizador E2E: texto de teste";
+
+async function writePreviewFiles(dir) {
+  await mkdir(dir, { recursive: true });
+  const image = join(dir, "imagem.png");
+  const model = join(dir, "cubo.obj");
+  const text = join(dir, "notas.txt");
+  await writeFile(image, makeSolidPng(64, 48, [30, 90, 220]));
+  await writeFile(model, CUBE_OBJ);
+  await writeFile(text, `${TEXT_MARKER}\nsegunda linha: ação, café, 123\n`);
+  return { image, model, text };
+}
+
+/**
+ * Nothing this test clicks may leave the app: window.open (what xterm's web
+ * links do by default, and main turns into the system browser), the
+ * viewer's "open outside" and the bots' "open with the system app" are
+ * replaced by recorders. Returns which could be replaced.
+ */
+async function guardExternal(ctx) {
+  const result = await ctx.ev(`(() => {
+    const log = window.__e2eExternal = window.__e2eExternal || [];
+    const result = { windowOpen: false, openExternal: false, openPath: false, frozen: {} };
+    try {
+      const original = window.open;
+      window.open = (...args) => { log.push({ via: "window.open", args: args.map(String) }); return null; };
+      result.windowOpen = window.open !== original;
+    } catch (error) { result.windowOpenError = String(error); }
+    for (const [name, group, method] of [["openExternal", "preview", "openExternal"], ["openPath", "bots", "openPath"]]) {
+      try {
+        const api = window.headTerminal && window.headTerminal[group];
+        if (!api) continue;
+        result.frozen[group] = Object.isFrozen(api);
+        const original = api[method];
+        api[method] = (...args) => { log.push({ via: group + "." + method, args: args.map(String) }); return Promise.resolve(); };
+        result[name] = api[method] !== original;
+      } catch (error) { result[name + "Error"] = String(error); }
+    }
+    return result;
+  })()`);
+  debug(`[${ctx.rec.id}] guarda externa ${JSON.stringify(result)}`);
+  return result;
+}
+
+async function externalCalls(ctx) {
+  return ctx.ev("window.__e2eExternal || []");
+}
+
+const DOCK = T("preview-dock", {}, { visible: true });
+const DOCK_WIDTH = `(() => { const el = __one(${S(DOCK)}); return el ? Math.round(el.getBoundingClientRect().width) : 0; })()`;
+const ACTIVE_WEBVIEW = `(() => {
+  const wv = __all({ testid: "preview-webview", visible: true })[0];
+  return wv ? { url: wv.getAttribute("data-url"), id: wv.getAttribute("data-webcontents-id") } : null;
+})()`;
+const TAB_LIST = `__all({ testid: "preview-tab" }).map((el) => ({
+  kind: el.getAttribute("data-kind"), title: el.getAttribute("data-title"), active: el.getAttribute("data-active"),
+}))`;
+
+function sameUrl(a, b) {
+  const clean = (value) => String(value ?? "").replace(/\/+$/u, "");
+  return Boolean(a) && clean(a) === clean(b);
+}
+
+async function dockTabs(ctx) {
+  return ctx.ev(TAB_LIST);
+}
+
+async function tabSummary(ctx) {
+  return (await dockTabs(ctx)).map((tab) => `${tab.kind}:${tab.title}`);
+}
+
+async function webviewEval(ctx, code, { userGesture = false } = {}) {
+  return ctx.ev(
+    `(() => {
+      const wv = __all({ testid: "preview-webview", visible: true })[0];
+      if (!wv) throw new Error("nenhum preview-webview visível");
+      return wv.executeJavaScript(${JSON.stringify(code)}, ${userGesture ? "true" : "false"});
+    })()`,
+    true,
+  );
+}
+
+/** The tab's page stopped loading (reload is "stop" meanwhile). */
+async function waitBrowserIdle(ctx, timeout = 10_000) {
+  return ctx.tryWait(
+    `(__one({ testid: "preview-reload", visible: true }) || { getAttribute: () => "false" }).getAttribute("data-loading") !== "true"`,
+    { timeout, interval: 150 },
+  );
+}
+
+async function waitWebviewUrl(ctx, url, timeout = 15_000) {
+  return ctx.waitFor(`preview-webview visível com data-url=${url}`, ACTIVE_WEBVIEW, {
+    predicate: (webview) => sameUrl(webview?.url, url),
+    timeout,
+  });
+}
+
+async function openDock(ctx) {
+  if ((await ctx.count(DOCK)) === 0) {
+    await ctx.click(T("preview-toggle"));
+    await ctx.waitVisible(T("preview-dock"), "preview-dock visível depois de preview-toggle");
+  }
+}
+
+/** Opens a local file through the viewer's own store, as the app does. */
+async function openFileInPreview(ctx, path) {
+  const result = await ctx.ev(
+    `import("/src/core/preview-store.ts").then(async (m) => {
+      const store = m.usePreviewStore && m.usePreviewStore.getState ? m.usePreviewStore.getState() : null;
+      const open = typeof m.openPreview === "function" ? m.openPreview : store && store.openPreview;
+      if (typeof open !== "function") return { ok: false, exports: Object.keys(m), store: store ? Object.keys(store) : null };
+      await open({ kind: "file", path: ${JSON.stringify(path)} });
+      return { ok: true };
+    })`,
+    true,
+  );
+  if (!result?.ok) {
+    throw fatal(`/src/core/preview-store.ts não tem openPreview (exports: ${JSON.stringify(result?.exports)}, store: ${JSON.stringify(result?.store)})`);
+  }
+}
+
+/** The tab on screen is of `kind` and shows no preview-error. */
+async function expectActiveTab(ctx, kind, label) {
+  const state = await ctx.waitFor(
+    `aba ativa do dock com data-kind=${kind}${label ? ` (${label})` : ""}`,
+    `({
+      tabs: ${TAB_LIST},
+      error: (() => { const el = __one({ testid: "preview-error", visible: true }); return el ? __text(el) : null; })(),
+      dock: __all(${S(DOCK)}).length,
+    })`,
+    {
+      predicate: (value) => value.error !== null || (value.dock > 0 && value.tabs.some((tab) => tab.active === "true" && tab.kind === kind)),
+      timeout: 10_000,
+    },
+  );
+  if (state.error !== null) throw fatal(`O dock mostrou preview-error ao abrir ${label ?? kind}: "${state.error}"`);
+  const active = state.tabs.find((tab) => tab.active === "true");
+  if (label && !String(active?.title ?? "").includes(label)) {
+    ctx.warn(`a aba ativa (${active?.title}) não tem "${label}" no data-title`);
+  }
+  return active;
+}
+
+async function expectImageLoaded(ctx, width) {
+  const image = await ctx.waitFor(
+    "preview-image carregada (naturalWidth > 0)",
+    `(() => {
+      const el = __one({ testid: "preview-image", visible: true });
+      const img = el && (el.tagName === "IMG" ? el : el.querySelector("img"));
+      return img ? { complete: img.complete, w: img.naturalWidth, h: img.naturalHeight, src: String(img.currentSrc || img.src || "").slice(0, 90) } : null;
+    })()`,
+    { predicate: (value) => value?.complete && value.w > 0, timeout: 10_000 },
+  );
+  if (width && image.w !== width) ctx.warn(`preview-image com naturalWidth=${image.w}, o PNG tem ${width}`);
+  if (!image.src.startsWith("ht-preview:")) ctx.warn(`preview-image não vem de ht-preview:// (${image.src})`);
+  return image;
+}
+
+/** Screenshots the model's canvas until it is not one flat colour (three
+ * drew something) or 8 s pass; returns the last crop and its stats. */
+async function modelRender(ctx) {
+  const rectExpr = `(() => {
+    const host = __one({ testid: "preview-model", visible: true });
+    const el = host && (host.querySelector("canvas") || host);
+    if (!el) return null;
+    el.scrollIntoView({ block: "nearest", inline: "nearest" });
+    const r = el.getBoundingClientRect();
+    return { x: r.left, y: r.top, width: r.width, height: r.height, canvas: el.tagName === "CANVAS" };
+  })()`;
+  const deadline = Date.now() + 8_000;
+  let last = null;
+  for (;;) {
+    const rect = await ctx.ev(rectExpr);
+    if (rect && rect.width > 10 && rect.height > 10) {
+      const png = await ctx.cropShot(rect);
+      const stats = pixelStats(decodePng(png));
+      last = { rect, stats, png };
+      if (stats.differingRatio >= 0.005 && stats.colors >= 2) return last;
+    }
+    if (Date.now() > deadline) return last;
+    await delay(300);
+  }
+}
+
+/** Types a URL into the active pane's shell, then Ctrl+clicks it with the
+ * real mouse over its cells (position from xterm's buffer and the screen
+ * element), like a user would. */
+async function terminalLinkCtrlClick(ctx, url) {
+  // The terminal on screen: found through React on the visible pane (as
+  // e2e-fit-guard does), the registry as a fallback. Kept on window so every
+  // later read is about the same instance.
+  const found = await ctx.ev(
+    `(async () => {
+      const pane = document.querySelector(".session-workspace--visible .terminal-pane") || document.querySelector(".terminal-pane");
+      const key = pane ? Object.keys(pane).find((name) => name.startsWith("__reactFiber$")) : null;
+      let fiber = key ? pane[key] : null;
+      let live = null;
+      while (fiber && !live) {
+        let hook = fiber.memoizedState;
+        while (hook) {
+          const value = hook.memoizedState;
+          if (value && typeof value === "object" && value.terminal && value.fitAddon) { live = value.terminal; break; }
+          hook = hook.next;
+        }
+        fiber = fiber.return;
+      }
+      let registered = null;
+      try {
+        const sm = await import("/src/core/session-manager.ts");
+        const reg = await import("/src/core/terminal-registry.ts");
+        const paneId = sm.useSessionStore.getState().activePaneId;
+        registered = paneId ? (reg.getTerminal(paneId) || {}).terminal || null : null;
+      } catch (error) {}
+      const t = live || registered;
+      window.__e2eTerm = t;
+      if (!t) return { ok: false, why: "nenhum terminal (fibra nem registro)" };
+      const screen = t.element && t.element.querySelector(".xterm-screen");
+      const r = screen ? screen.getBoundingClientRect() : null;
+      return {
+        ok: Boolean(r && r.width > 0), source: live ? "fibra" : "registro", sameAsRegistry: live === registered,
+        connected: Boolean(t.element && t.element.isConnected),
+        x: r ? Math.round(r.left + r.width / 2) : 0, y: r ? Math.round(r.top + Math.min(r.height - 4, 40)) : 0,
+      };
+    })()`,
+    true,
+  );
+  if (!found?.ok) throw fatal(`Não achei o terminal na tela: ${JSON.stringify(found)}`);
+  // Focus it the way a user does: a click on the terminal.
+  await ctx.mouse("mouseMoved", found.x, found.y);
+  await ctx.mouse("mousePressed", found.x, found.y, { button: "left", buttons: 1, clickCount: 1 });
+  await ctx.mouse("mouseReleased", found.x, found.y, { button: "left", buttons: 0, clickCount: 1 });
+  const focusedTerminal = await ctx.ev(`Boolean(window.__e2eTerm && document.activeElement === window.__e2eTerm.textarea)`);
+  if (!focusedTerminal) {
+    ctx.warn(`clicar no terminal não deu foco ao textarea do xterm (foco: ${await ctx.ev("__desc(document.activeElement)")}); foquei por t.focus()`);
+    await ctx.ev("(window.__e2eTerm.focus(), true)");
+  }
+  const focused = { ok: true, terminal: found };
+  const command = `echo ${url}`;
+  const TERMINAL = `const t = window.__e2eTerm || null;`;
+  // Logical lines: a row xterm wrapped continues the one above.
+  const LINES = `const logical = [];
+    const buffer = t.buffer.active;
+    for (let y = Math.max(0, buffer.length - 300); y < buffer.length; y += 1) {
+      const line = buffer.getLine(y);
+      if (!line) continue;
+      const text = line.translateToString(false);
+      if (line.isWrapped && logical.length > 0) logical[logical.length - 1].text += text;
+      else logical.push({ y, text });
+    }
+    for (const entry of logical) entry.text = entry.text.replace(/\\s+$/, "");`;
+  const typedExpr = `(async () => { ${TERMINAL} if (!t) return false; ${LINES}
+    return logical.some((entry) => entry.text.includes(${JSON.stringify(command)})); })()`;
+  const focusNow = async () => ctx.ev("__desc(document.activeElement)");
+  await ctx.typeKeys(command);
+  const typed = await ctx.tryWait(typedExpr, { awaitPromise: true, timeout: 4_000 });
+  let typing = "teclas";
+  if (!typed.ok) {
+    typing = "xterm.input()";
+    ctx.warn(`as teclas digitadas não chegaram ao terminal em 4 s (foco: ${await focusNow()}); mandei o comando por terminal.input(), a entrada de usuário do xterm`);
+    await ctx.ev(`(async () => { ${TERMINAL} t.input(${JSON.stringify(command)}, true); return true; })()`, true);
+  }
+  await ctx.key("Enter");
+  const locate = `(async () => {
+    ${TERMINAL}
+    if (!t) return { found: false, why: "sem terminal" };
+    t.scrollToBottom();
+    const URL_TEXT = ${JSON.stringify(url)};
+    ${LINES}
+    let pick = null;
+    for (let i = logical.length - 1; i >= 0; i -= 1) {
+      const col = logical[i].text.lastIndexOf(URL_TEXT);
+      if (col < 0) continue;
+      const candidate = { y: logical[i].y, col, text: logical[i].text, echoed: logical[i].text.slice(0, col).toLowerCase().includes("echo") };
+      if (!candidate.echoed) { pick = candidate; break; }
+      pick = pick || candidate;
+    }
+    if (!pick) {
+      return { found: false, why: "a URL não apareceu no buffer",
+        tail: logical.map((entry) => entry.text).filter(Boolean).slice(-6) };
+    }
+    // A character in the middle of the URL, wherever wrapping put it.
+    const index = pick.col + Math.min(10, Math.floor(URL_TEXT.length / 2));
+    const row = pick.y + Math.floor(index / t.cols) - buffer.viewportY;
+    const column = index % t.cols;
+    if (row < 0 || row >= t.rows) return { found: false, why: "linha fora da área visível", row };
+    const screen = t.element && t.element.querySelector(".xterm-screen");
+    if (!screen) return { found: false, why: "sem .xterm-screen" };
+    const r = screen.getBoundingClientRect();
+    const cellW = r.width / t.cols;
+    const cellH = r.height / t.rows;
+    return {
+      found: true, echoed: pick.echoed, row, col: column, line: pick.text.slice(0, 160),
+      x: Math.round(r.left + (column + 0.5) * cellW), y: Math.round(r.top + (row + 0.5) * cellH),
+      cellW: Number(cellW.toFixed(2)), cellH: Number(cellH.toFixed(2)),
+    };
+  })()`;
+  const spot = await ctx.waitFor(`a URL ecoada no terminal (${url})`, locate, {
+    awaitPromise: true,
+    predicate: (value) => value?.found === true && value.echoed === false,
+    timeout: 15_000,
+  });
+  const tabsBefore = await dockTabs(ctx);
+  await ctx.mouse("mouseMoved", spot.x - 4, spot.y);
+  await ctx.mouse("mouseMoved", spot.x, spot.y, { modifiers: 2 });
+  const hovered = await ctx.tryWait(`Boolean(document.querySelector(".xterm-cursor-pointer"))`, {
+    timeout: 3_000,
+    interval: 100,
+  });
+  await ctx.mouse("mousePressed", spot.x, spot.y, { button: "left", buttons: 1, clickCount: 1, modifiers: 2 });
+  await ctx.mouse("mouseReleased", spot.x, spot.y, { button: "left", buttons: 0, clickCount: 1, modifiers: 2 });
+  const opened = await ctx.tryWait(
+    `(() => { const wv = __all({ testid: "preview-webview", visible: true })[0]; return wv ? wv.getAttribute("data-url") : null; })()`,
+    { predicate: (value) => sameUrl(value, url), timeout: 8_000 },
+  );
+  return {
+    typing,
+    terminal: focused.terminal,
+    spot,
+    hovered: hovered.ok,
+    openedInDock: opened.ok,
+    tabsBefore: tabsBefore.length,
+    tabsAfter: (await dockTabs(ctx)).length,
+    external: await externalCalls(ctx),
+  };
+}
+
+/** Types `echo <marker>` into the terminal on screen (clicking it first)
+ * and waits for the marker on a line of its own: the shell answered. */
+async function terminalEcho(ctx, marker, timeout = 15_000) {
+  await ctx.ev(`(() => {
+    const pane = document.querySelector(".session-workspace--visible .terminal-pane") || document.querySelector(".terminal-pane");
+    const key = pane ? Object.keys(pane).find((name) => name.startsWith("__reactFiber$")) : null;
+    let fiber = key ? pane[key] : null;
+    let live = null;
+    while (fiber && !live) {
+      let hook = fiber.memoizedState;
+      while (hook) {
+        const value = hook.memoizedState;
+        if (value && typeof value === "object" && value.terminal && value.fitAddon) { live = value.terminal; break; }
+        hook = hook.next;
+      }
+      fiber = fiber.return;
+    }
+    window.__e2eTerm = live;
+    return Boolean(live);
+  })()`);
+  const spot = await ctx.ev(`(() => {
+    const screen = window.__e2eTerm && window.__e2eTerm.element.querySelector(".xterm-screen");
+    if (!screen) return null;
+    const r = screen.getBoundingClientRect();
+    return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + Math.min(r.height - 4, 40)) };
+  })()`);
+  if (!spot) throw fatal("Não achei o terminal na tela");
+  await ctx.mouse("mouseMoved", spot.x, spot.y);
+  await ctx.mouse("mousePressed", spot.x, spot.y, { button: "left", buttons: 1, clickCount: 1 });
+  await ctx.mouse("mouseReleased", spot.x, spot.y, { button: "left", buttons: 0, clickCount: 1 });
+  await ctx.typeKeys(`echo ${marker}`);
+  await ctx.key("Enter");
+  return ctx.tryWait(
+    `(() => {
+      const t = window.__e2eTerm;
+      if (!t) return false;
+      const b = t.buffer.active;
+      for (let y = Math.max(0, b.length - 80); y < b.length; y += 1) {
+        const line = b.getLine(y);
+        if (line && line.translateToString(true).trim() === ${JSON.stringify(marker)}) return true;
+      }
+      return false;
+    })()`,
+    { timeout, interval: 250 },
+  );
+}
+
+async function scenarioPreview(ctx) {
+  const { rec } = ctx;
+  await ctx.step("o terminal responde antes do navegador", async () => {
+    const answered = await terminalEcho(ctx, "e2e-antes-do-navegador", 30_000);
+    if (!answered.ok) throw fatal("O shell do terminal não respondeu a echo em 30 s, antes mesmo de abrir o dock");
+    rec.counts.shellsAtStart = await shellsUnder(ctx.appPid).catch(() => null);
+  });
+  const server = await startPreviewServer();
+  ctx.cleanup.push(() => server.close());
+  rec.counts.server = server.origin;
+  const files = await writePreviewFiles(join(ctx.dir, "arquivos"));
+  rec.counts.files = files;
+  rec.counts.externalGuard = await guardExternal(ctx);
+  const checks = [];
+
+  await ctx.step("(a) preview-toggle abre o dock", async () => {
+    await ctx.waitVisible(T("preview-toggle"), "preview-toggle na barra do app");
+    if ((await ctx.count(DOCK)) > 0) {
+      ctx.warn("o dock já começou aberto num perfil novo");
+      await ctx.click(T("preview-toggle"));
+      await ctx.waitGone(T("preview-dock"), "dock fechado antes do teste");
+    }
+    await ctx.click(T("preview-toggle"));
+    await ctx.waitVisible(T("preview-dock"), "preview-dock visível depois de preview-toggle");
+    rec.counts.dockWidthOpened = await ctx.ev(DOCK_WIDTH);
+    await ctx.shot("dock-aberto");
+  });
+
+  await ctx.step("(b) nova aba, endereço + Enter", async () => {
+    const before = (await dockTabs(ctx)).length;
+    await ctx.click(T("preview-new-tab"));
+    await ctx.waitFor(`uma preview-tab a mais (eram ${before})`, `__all({ testid: "preview-tab" }).length`, {
+      predicate: (n) => n === before + 1,
+      timeout: 5_000,
+    });
+    await ctx.type(T("preview-address", {}, { within: DOCK }), server.url);
+    await ctx.key("Enter");
+    await waitWebviewUrl(ctx, server.url);
+    await ctx.waitVisible(
+      T("preview-tab", { active: "true", title: "E2E Preview" }),
+      'aba ativa com data-title="E2E Preview"',
+      15_000,
+    );
+    const title = await webviewEval(ctx, "document.title");
+    if (title !== "E2E Preview") throw fatal(`document.title dentro da webview = ${JSON.stringify(title)}; esperava "E2E Preview"`);
+    const pixel = await webviewEval(
+      ctx,
+      `(() => { const c = document.getElementById("quadro"); return Array.from(c.getContext("2d").getImageData(c.width / 2, c.height / 2, 1, 1).data); })()`,
+    );
+    rec.counts.canvasPixel = pixel;
+    if (!(pixel?.[0] > 200 && pixel[1] < 60 && pixel[2] < 60)) {
+      throw fatal(`O canvas da página não está vermelho no centro: ${JSON.stringify(pixel)}`);
+    }
+    if (server.hits("/") === 0) throw fatal("O servidor local não recebeu GET / (a webview carregou de onde?)");
+    await ctx.shot("pagina-no-navegador");
+  });
+
+  await ctx.step("(c) link target=_blank abre outra aba", async () => {
+    const before = await dockTabs(ctx);
+    await webviewEval(ctx, `(document.getElementById("segunda").click(), true)`, { userGesture: true });
+    const after = await ctx.waitFor('uma preview-tab nova com data-title="E2E Segunda"', TAB_LIST, {
+      predicate: (tabs) => tabs.length === before.length + 1 && tabs.some((tab) => tab.title === "E2E Segunda"),
+      timeout: 15_000,
+    });
+    rec.counts.tabsAfterBlank = after;
+    if (server.hits("/segunda") === 0) ctx.warn("o servidor não recebeu GET /segunda");
+    const external = await externalCalls(ctx);
+    if (external.length > 0) throw fatal(`O link _blank também tentou abrir fora do app: ${JSON.stringify(external)}`);
+    await ctx.shot("segunda-aba");
+  });
+
+  await ctx.step("fechar a aba pelo preview-tab-close", async () => {
+    const tab = T("preview-tab", { title: "E2E Segunda" });
+    const probe = await ctx.probeClick(tab);
+    if (probe?.ok) await ctx.mouse("mouseMoved", probe.x, probe.y);
+    await ctx.click(T("preview-tab-close", {}, { within: tab }), { label: "preview-tab-close da aba E2E Segunda" });
+    await ctx.waitFor('aba "E2E Segunda" fechada', TAB_LIST, {
+      predicate: (tabs) => !tabs.some((item) => item.title === "E2E Segunda"),
+      timeout: 5_000,
+    });
+  });
+
+  await ctx.step("voltar, avançar e recarregar", async () => {
+    await ctx.click(T("preview-tab", { title: "E2E Preview" }), { label: "aba E2E Preview" });
+    await waitWebviewUrl(ctx, server.url);
+    const second = `${server.origin}/segunda`;
+    await ctx.type(T("preview-address", {}, { within: DOCK }), second);
+    await ctx.key("Enter");
+    await waitWebviewUrl(ctx, second);
+    await waitBrowserIdle(ctx);
+    await ctx.click(T("preview-back", {}, { within: DOCK }));
+    await waitWebviewUrl(ctx, server.url);
+    await waitBrowserIdle(ctx);
+    await ctx.click(T("preview-forward", {}, { within: DOCK }));
+    await waitWebviewUrl(ctx, second);
+    await waitBrowserIdle(ctx);
+    await ctx.click(T("preview-back", {}, { within: DOCK }));
+    await waitWebviewUrl(ctx, server.url);
+    await waitBrowserIdle(ctx);
+    const activeTitle = `(${TAB_LIST}).find((tab) => tab.active === "true")?.title ?? null`;
+    // Read once the page is done and has had a moment: right after the
+    // navigation the old title is still there, the reset to the host comes
+    // with did-navigate.
+    const settledTitle = async () => {
+      await waitBrowserIdle(ctx);
+      await ctx.tryWait(activeTitle, { predicate: () => false, timeout: 1_500, interval: 500, quiet: true });
+      return ctx.tryWait(activeTitle, { predicate: (title) => title === "E2E Preview", timeout: 4_000 });
+    };
+    const afterBack = await settledTitle();
+    ctx.expect(
+      afterBack.ok,
+      `depois de preview-back a aba ficou com data-title=${JSON.stringify(await ctx.ev(activeTitle))}, não "E2E Preview" (a página é a mesma)`,
+    );
+    const hitsBefore = server.hits("/");
+    const idle = await waitBrowserIdle(ctx);
+    if (!idle.ok) ctx.warn("a página não parou de carregar em 10 s: preview-reload ainda é 'parar'");
+    await ctx.click(T("preview-reload", {}, { within: DOCK }));
+    const deadline = Date.now() + 10_000;
+    while (server.hits("/") === hitsBefore && Date.now() < deadline) await delay(200);
+    if (server.hits("/") === hitsBefore) throw fatal("preview-reload não pediu a página de novo ao servidor (10 s)");
+    const afterReload = await settledTitle();
+    ctx.expect(
+      afterReload.ok,
+      `depois de preview-reload a aba ficou com data-title=${JSON.stringify(await ctx.ev(activeTitle))}, não "E2E Preview"`,
+    );
+    rec.counts.titleAfterHistory = { back: afterBack.ok, reload: afterReload.ok };
+    for (const id of ["preview-devtools", "preview-external"]) {
+      if ((await ctx.count(T(id, {}, { within: DOCK, visible: true }))) === 0) ctx.warn(`${id} não está visível na barra do navegador`);
+    }
+  });
+
+  await ctx.step("captura do navegador (preview.capture)", async () => {
+    const webview = await ctx.ev(ACTIVE_WEBVIEW);
+    const id = Number(webview?.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      throw fatal(`preview-webview sem data-webcontents-id numérico: ${JSON.stringify(webview)}`);
+    }
+    const result = await ctx.ev(`window.headTerminal.preview.capture(${id})`, true);
+    const path = result?.path;
+    const info = path ? await stat(path).catch(() => null) : null;
+    if (!info?.isFile()) throw fatal(`preview.capture(${id}) devolveu ${JSON.stringify(result)}, e o arquivo não existe`);
+    if (info.size <= 1024) throw fatal(`A captura ${path} tem só ${info.size} bytes`);
+    const bytes = await readFile(path);
+    const stats = pixelStats(decodePng(bytes));
+    rec.counts.capture = { path, bytes: info.size, ...stats };
+    await ctx.saveImage("captura-do-navegador", bytes);
+    if (stats.redRatio < 0.05) {
+      throw fatal(`A captura não mostra o quadrado vermelho da página (${(stats.redRatio * 100).toFixed(1)}% de pixels vermelhos): ${JSON.stringify(stats)}`);
+    }
+  });
+
+  await ctx.step("link no terminal abre no dock (Ctrl+clique)", async () => {
+    const linkUrl = `${server.origin}/terminal`;
+    const alive = await terminalEcho(ctx, "e2e-depois-do-navegador", 10_000);
+    if (!alive.ok) {
+      const now = await shellsUnder(ctx.appPid).catch(() => null);
+      const gone = (rec.counts.shellsAtStart ?? []).filter((shell) => !(now ?? []).includes(shell) && !/^cmd\.exe/iu.test(shell));
+      rec.counts.shellsAfterBrowser = now;
+      ctx.expect(
+        false,
+        "o terminal parou de responder depois que a página carregou no navegador do dock "
+        + `(echo antes: ok; depois: nada em 10 s). Shells do app antes: ${JSON.stringify(rec.counts.shellsAtStart)}, agora: ${JSON.stringify(now)}`
+        + (gone.length > 0 ? ` — o shell do terminal (${gone.join(", ")}) MORREU, e o renderer não recebeu exit` : ""),
+      );
+      await ctx.shot("terminal-sem-shell");
+      return;
+    }
+    let result;
+    try {
+      result = await terminalLinkCtrlClick(ctx, linkUrl);
+    } catch (error) {
+      ctx.expect(false, `link no terminal: ${error instanceof Error ? error.message.split("\nTela:")[0] : error}`);
+      return;
+    }
+    rec.counts.terminalLink = result;
+    await ctx.shot("link-do-terminal");
+    if (result.external.length > 0) {
+      ctx.expect(false, `Ctrl+clique no link do terminal abriu FORA do app: ${JSON.stringify(result.external)}`);
+      return;
+    }
+    if (!result.openedInDock && !result.hovered) {
+      // The mouse never made xterm see a link: the click proves nothing
+      // either way. The routing itself is still checked, by the real module.
+      const routed = await ctx.ev(
+        `import("/src/core/preview-bridge.ts").then((m) => {
+          if (typeof m.openWebLink !== "function") return { ok: false, exports: Object.keys(m) };
+          m.openWebLink(${JSON.stringify(linkUrl)});
+          return { ok: true };
+        })`,
+        true,
+      );
+      if (!routed?.ok) throw fatal(`preview-bridge.ts sem openWebLink (exports: ${JSON.stringify(routed?.exports)})`);
+      await waitWebviewUrl(ctx, linkUrl, 10_000);
+      const external = await externalCalls(ctx);
+      if (external.length > 0) throw fatal(`openWebLink(${linkUrl}) abriu fora do app: ${JSON.stringify(external)}`);
+      rec.counts.terminalLink.fallback = "openWebLink";
+      ctx.warn(
+        `o Ctrl+clique real não foi verificado (o xterm não reconheceu o link sob o mouse em ${result.spot.x},${result.spot.y}); `
+        + "o roteamento foi testado por openWebLink() do preview-bridge e abriu no dock",
+      );
+      return;
+    }
+    if (!result.openedInDock) {
+      ctx.expect(
+        false,
+        `Ctrl+clique no link do terminal não abriu ${linkUrl} no dock em 8 s. `
+        + `Mouse em (${result.spot.x}, ${result.spot.y}) sobre "${result.spot.line}"; `
+        + (result.hovered
+          ? "o xterm reconheceu o link (cursor de mão), então o clique chegou e o roteamento não abriu no dock."
+          : "o xterm não mostrou o cursor de mão sobre o link: pode ser a posição do mouse (o script) ou o link não ser detectado.")
+        + ` Abas antes/depois: ${result.tabsBefore}/${result.tabsAfter}.`,
+      );
+      return;
+    }
+    if (server.hits("/terminal") === 0) ctx.warn("o servidor não recebeu GET /terminal");
+  });
+
+  await ctx.step("arquivos: imagem, texto e modelo 3D pelo store", async () => {
+    await openFileInPreview(ctx, files.image);
+    await expectActiveTab(ctx, "image", "imagem.png");
+    rec.counts.image = await expectImageLoaded(ctx, 64);
+    await ctx.shot("arquivo-imagem");
+
+    await openFileInPreview(ctx, files.text);
+    await expectActiveTab(ctx, "text", "notas.txt");
+    await ctx.waitFor(
+      "preview-text com o conteúdo do .txt",
+      `__text(__one({ testid: "preview-text", visible: true }))`,
+      { predicate: (text) => typeof text === "string" && text.includes(TEXT_MARKER), timeout: 10_000 },
+    );
+    await ctx.shot("arquivo-texto");
+
+    await openFileInPreview(ctx, files.model);
+    await expectActiveTab(ctx, "model", "cubo.obj");
+    const model = await ctx.waitFor(
+      "preview-model[data-loaded=true] com data-meshes>=1 e data-vertices>=8",
+      `(() => {
+        const el = __one({ testid: "preview-model", visible: true });
+        return el ? {
+          loaded: el.getAttribute("data-loaded"), meshes: Number(el.getAttribute("data-meshes")),
+          vertices: Number(el.getAttribute("data-vertices")), error: el.getAttribute("data-error"),
+        } : null;
+      })()`,
+      {
+        predicate: (value) => Boolean(value?.error) || (value?.loaded === "true" && value.meshes >= 1 && value.vertices >= 8),
+        timeout: 20_000,
+      },
+    );
+    rec.counts.model = model;
+    if (model.error) throw fatal(`preview-model com data-error="${model.error}"`);
+    const render = await modelRender(ctx);
+    if (!render) throw fatal("Não achei a área do preview-model para recortar");
+    await ctx.saveImage("modelo-recorte", render.png);
+    rec.counts.modelRender = { rect: render.rect, ...render.stats };
+    if (render.stats.differingRatio < 0.005 || render.stats.colors < 2) {
+      throw fatal(`O recorte do modelo é uma cor só (o three não desenhou o cubo): ${JSON.stringify(render.stats)}`);
+    }
+    await ctx.shot("arquivo-modelo");
+    const wireframe = T("preview-model-wireframe", {}, { visible: true });
+    if ((await ctx.count(wireframe)) > 0) {
+      await ctx.click(wireframe);
+      const deadline = Date.now() + 5_000;
+      let changed = null;
+      while (Date.now() < deadline) {
+        const next = await modelRender(ctx);
+        if (next && next.stats.hash !== render.stats.hash) {
+          changed = next;
+          break;
+        }
+        await delay(250);
+      }
+      if (changed) await ctx.saveImage("modelo-wireframe", changed.png);
+      else ctx.warn("preview-model-wireframe não mudou o desenho do modelo em 5 s");
+      rec.counts.wireframeChanged = Boolean(changed);
+      await ctx.click(wireframe);
+    } else {
+      ctx.warn("preview-model-wireframe não está visível");
+    }
+    if ((await ctx.count(T("preview-model-texture", {}, { visible: true }))) === 0) {
+      ctx.warn("preview-model-texture não está visível");
+    }
+  });
+
+  await ctx.step("arrastar preview-resize muda a largura", async () => {
+    const start = await ctx.ev(DOCK_WIDTH);
+    await ctx.drag(T("preview-resize"), -160, 0);
+    const wider = await ctx.tryWait(DOCK_WIDTH, { predicate: (width) => width - start >= 100, timeout: 3_000 });
+    if (wider.ok) {
+      rec.counts.resize = { from: start, to: wider.value, drag: -160 };
+    } else {
+      const middle = await ctx.ev(DOCK_WIDTH);
+      await ctx.drag(T("preview-resize"), 160, 0);
+      const narrower = await ctx.tryWait(DOCK_WIDTH, { predicate: (width) => middle - width >= 100, timeout: 3_000 });
+      if (!narrower.ok) {
+        throw fatal(
+          `Arrastar preview-resize 160 px para os dois lados não mudou a largura do dock: ${start} → ${middle} → ${await ctx.ev(DOCK_WIDTH)}`,
+        );
+      }
+      rec.counts.resize = { from: middle, to: narrower.value, drag: 160 };
+    }
+    await ctx.shot("dock-redimensionado");
+  });
+
+  await ctx.step("fechar e abrir pelo preview-toggle preserva as abas", async () => {
+    const before = await tabSummary(ctx);
+    const width = await ctx.ev(DOCK_WIDTH);
+    await ctx.click(T("preview-toggle"));
+    await ctx.waitGone(T("preview-dock"), "dock fechado pelo preview-toggle");
+    await ctx.click(T("preview-toggle"));
+    await ctx.waitVisible(T("preview-dock"), "dock reaberto pelo preview-toggle");
+    const after = await tabSummary(ctx);
+    if (JSON.stringify(after) !== JSON.stringify(before)) {
+      throw fatal(`As abas mudaram ao fechar e abrir o dock: antes ${JSON.stringify(before)}, depois ${JSON.stringify(after)}`);
+    }
+    const reopened = await ctx.ev(DOCK_WIDTH);
+    if (Math.abs(reopened - width) > 4) ctx.warn(`a largura do dock não voltou igual (${width} → ${reopened})`);
+  });
+
+  await ctx.step("preview-close fecha o dock", async () => {
+    const before = await tabSummary(ctx);
+    await ctx.click(T("preview-close", {}, { within: DOCK }));
+    await ctx.waitGone(T("preview-dock"), "dock fechado pelo preview-close");
+    await ctx.click(T("preview-toggle"));
+    await ctx.waitVisible(T("preview-dock"), "dock reaberto depois do preview-close");
+    const after = await tabSummary(ctx);
+    rec.counts.tabsAroundClose = { before, after };
+    if (JSON.stringify(after) !== JSON.stringify(before)) ctx.warn(`preview-close mudou as abas: ${JSON.stringify({ before, after })}`);
+  });
+
+  await ctx.step("trocar de visão com o dock aberto não muda o terminal", async () => {
+    const base = await terminalBaseline(ctx);
+    rec.counts.terminalWithDock = { cols: base.cols, rows: base.rows };
+    const tabs = await tabSummary(ctx);
+    await openBotsView(ctx);
+    await ctx.waitVisible(T("preview-dock"), "dock continua aberto na visão Bots");
+    checks.push(await assertTerminalUnchanged(ctx, base, "Terminais → Bots com o dock aberto"));
+    const inBots = await tabSummary(ctx);
+    if (JSON.stringify(inBots) !== JSON.stringify(tabs)) ctx.warn(`na visão Bots o dock tem outras abas: ${JSON.stringify(inBots)}`);
+    await ctx.shot("dock-na-visao-bots");
+    await openTerminalsView(ctx);
+    await ctx.waitVisible(T("preview-dock"), "dock continua aberto de volta aos Terminais");
+    checks.push(await assertTerminalUnchanged(ctx, base, "Bots → Terminais com o dock aberto"));
+  });
+  rec.counts.terminalChecks = checks;
+
+  const external = await externalCalls(ctx);
+  rec.counts.external = external;
+  if (external.length > 0) throw fatal(`Algo tentou abrir fora do app durante o cenário: ${JSON.stringify(external)}`);
+}
+
+/** preview-bots needs a finished task with an image, which only an LLM
+ * makes: the bots' saved state is written before the app starts instead
+ * (the same file main loads, user-data/bots/bots.v1.json). */
+async function seedPreviewBots({ dir, userData }) {
+  const project = join(dir, "project");
+  await mkdir(join(project, "textures"), { recursive: true });
+  const png = join(project, "textures", "pedra.png");
+  await writeFile(png, makeSolidPng(96, 96, [120, 110, 100]));
+  const now = Date.now();
+  const at = (ago) => now - ago;
+  const master = {
+    id: randomUUID(), name: "Diretor", parentId: null, engine: "claude", accountId: "default", model: "",
+    instructions: "", permission: "auto", cwd: project, createdAt: at(60_000),
+  };
+  const child = {
+    id: randomUUID(), name: "Texturas", parentId: master.id, engine: "claude", accountId: "default", model: "",
+    instructions: "Gera texturas.", permission: "auto", createdAt: at(59_000),
+  };
+  const task = {
+    id: randomUUID(), masterId: master.id, botId: child.id, botName: child.name, engine: "claude",
+    task: "Gere uma textura de pedra em textures/pedra.png.", outputPath: "textures/pedra.png", status: "done",
+    startedAt: at(50_000), finishedAt: at(20_000), steps: ["Gerando a textura"],
+    result: "Pronto: textures/pedra.png", files: [{ path: png, kind: "image" }], costUsd: null,
+  };
+  const state = {
+    version: 1,
+    projects: [{ path: project, name: basename(project), addedAt: at(60_000) }],
+    bots: [master, child],
+    conversations: {
+      [master.id]: {
+        botId: master.id,
+        running: false,
+        items: [
+          { id: randomUUID(), kind: "user", text: "Faça uma textura de pedra.", at: at(55_000) },
+          { id: randomUUID(), kind: "delegation", taskId: task.id, at: at(50_000) },
+          { id: randomUUID(), kind: "assistant", text: "O Texturas gerou textures/pedra.png.", at: at(19_000) },
+        ],
+      },
+      [child.id]: {
+        botId: child.id,
+        running: false,
+        items: [
+          { id: randomUUID(), kind: "delegation", taskId: task.id, at: at(50_000) },
+          { id: randomUUID(), kind: "step", text: "Gerando a textura", at: at(40_000), taskId: task.id },
+          { id: randomUUID(), kind: "files", files: [{ path: png, kind: "image" }], at: at(21_000), taskId: task.id },
+          { id: randomUUID(), kind: "assistant", text: "Pronto: textures/pedra.png", at: at(20_000), taskId: task.id },
+        ],
+      },
+    },
+    tasks: { [task.id]: task },
+    childSessions: {},
+  };
+  await mkdir(join(userData, "bots"), { recursive: true });
+  await writeFile(join(userData, "bots", "bots.v1.json"), `${JSON.stringify(state)}\n`);
+  return { project, png, master, child, task, summary: { master: master.id, child: child.id, task: task.id, png } };
+}
+
+/** The dock came up on an image tab showing the file. */
+async function expectImageTabOpened(ctx, name, width) {
+  const opened = await ctx.tryWait(`__all(${S(DOCK)}).length`, { predicate: (n) => n > 0, timeout: 5_000 });
+  if (!opened.ok) {
+    const external = await externalCalls(ctx);
+    throw fatal(
+      `Clicar no arquivo não abriu o preview-dock em 5 s.${
+        external.length > 0 ? ` Em vez disso o app chamou: ${JSON.stringify(external)} (abre fora do app).` : ""
+      }\nTela: ${await ctx.dumpSummary()}`,
+    );
+  }
+  await expectActiveTab(ctx, "image", name);
+  return expectImageLoaded(ctx, width);
+}
+
+async function scenarioPreviewBots(ctx) {
+  const { rec, seed } = ctx;
+  rec.counts.externalGuard = await guardExternal(ctx);
+  await ctx.step("abrir Bots no time pré-gravado", async () => {
+    await openBotsView(ctx);
+    const rows = await ctx.tryWait(`__all({ testid: "bot-row" }).length`, { predicate: (n) => n >= 2, timeout: 10_000 });
+    if (!rows.ok) {
+      throw fatal(
+        `O app não mostrou o time gravado em user-data/bots/bots.v1.json (formato ou versão do estado mudou?).\nTela: ${await ctx.dumpSummary()}`,
+      );
+    }
+    await selectBotRow(ctx, seed.master.id, seed.master.name);
+  });
+  const masterChat = T("bot-chat", { botId: seed.master.id }, { visible: true });
+
+  await ctx.step("arquivos que já existiam não abrem sozinhos", async () => {
+    // "Acompanhar" only reacts to files that are new to it.
+    const opened = await ctx.tryWait(
+      `__all({ testid: "preview-tab" }).some((el) => el.getAttribute("data-follow") === "true") || __all(${S(DOCK)}).length > 0`,
+      { timeout: 3_000, interval: 250 },
+    );
+    ctx.expect(!opened.ok, "o dock abriu sozinho com um arquivo que já existia ao abrir o app (o Acompanhar só devia reagir a arquivos novos)");
+  });
+
+  await ctx.step("bot-preview-toggle abre e fecha o dock; Acompanhar ligado por padrão", async () => {
+    const toggle = T("bot-preview-toggle", {}, { within: masterChat });
+    await ctx.click(toggle, { label: "bot-preview-toggle no cabeçalho do chat" });
+    await ctx.waitVisible(T("preview-dock"), "dock aberto pelo bot-preview-toggle");
+    const pressed = await ctx.ev(`(__one(${S({ ...toggle, visible: true })}) || { getAttribute: () => null }).getAttribute("aria-pressed")`);
+    ctx.expect(pressed === "true", `bot-preview-toggle com o dock aberto tem aria-pressed=${pressed}`);
+    const follow = await ctx.ev(`(() => { const el = __one({ testid: "preview-follow", visible: true }); return el ? el.getAttribute("aria-pressed") : "ausente"; })()`);
+    rec.counts.followDefault = follow;
+    ctx.expect(follow === "true", `preview-follow devia vir ligado por padrão (aria-pressed=true), veio ${follow}`);
+    await ctx.shot("dock-pelo-botao-do-chat");
+    await ctx.click(toggle, { label: "bot-preview-toggle (fechar)" });
+    await ctx.waitGone(T("preview-dock"), "dock fechado pelo bot-preview-toggle");
+  });
+
+  await ctx.step("miniatura no cartão do master abre o dock", async () => {
+    const card = T("task-card", { taskId: seed.task.id, variant: "compact" }, { within: masterChat });
+    const file = T("chat-file", { kind: "image" }, { within: card });
+    await ctx.waitVisible(file, "chat-file de imagem no cartão compacto do master");
+    await ctx.click({ ...file, inner: ".bot-file__thumb" }, { label: "miniatura do chat-file no cartão do master" });
+    rec.counts.fromCard = await expectImageTabOpened(ctx, "pedra.png", 96);
+    await ctx.shot("dock-pelo-cartao");
+  });
+
+  await ctx.step("arquivo no chat do filho abre o dock", async () => {
+    await ctx.click(T("preview-toggle"));
+    await ctx.waitGone(T("preview-dock"), "dock fechado antes do segundo clique");
+    await selectBotRow(ctx, seed.child.id, seed.child.name);
+    const childChat = T("bot-chat", { botId: seed.child.id }, { visible: true });
+    const file = T("chat-file", { kind: "image" }, { within: childChat });
+    await ctx.waitVisible(file, "chat-file de imagem no chat do Texturas");
+    await ctx.click({ ...file, inner: ".bot-file__thumb" }, { label: "miniatura do chat-file no chat do Texturas" });
+    rec.counts.fromChildChat = await expectImageTabOpened(ctx, "pedra.png", 96);
+    await ctx.shot("dock-pelo-chat-do-filho");
+  });
+
+  await ctx.step("galeria lista o arquivo com o bot certo e abre a aba", async () => {
+    await selectBotRow(ctx, seed.master.id, seed.master.name);
+    await ctx.click(T("bot-preview-gallery", {}, { within: masterChat }), { label: "bot-preview-gallery (Arquivos) no cabeçalho do chat" });
+    await ctx.waitVisible(T("preview-gallery-view"), "a galeria do projeto no dock");
+    const items = await ctx.waitFor(
+      "preview-gallery-item do pedra.png",
+      `__all({ testid: "preview-gallery-item", visible: true }).map((el) => ({
+        kind: el.getAttribute("data-kind"), bot: el.getAttribute("data-bot"), path: el.getAttribute("data-path"),
+      }))`,
+      { predicate: (list) => list.some((item) => normPath(item.path) === normPath(seed.png)), timeout: 10_000 },
+    );
+    rec.counts.galleryItems = items;
+    const item = items.find((entry) => normPath(entry.path) === normPath(seed.png));
+    ctx.expect(item.kind === "image", `o item da galeria tem data-kind=${item.kind}, esperava image`);
+    ctx.expect(item.bot === seed.child.name, `o item da galeria tem data-bot=${item.bot}, esperava ${seed.child.name}`);
+    await ctx.shot("galeria");
+    await ctx.click(T("preview-gallery-item", { path: item.path }), { label: "item pedra.png da galeria" });
+    rec.counts.fromGallery = await expectImageTabOpened(ctx, "pedra.png", 96);
+    // The dock's own button shows the gallery too.
+    const dockGallery = T("preview-gallery", {}, { within: DOCK });
+    if ((await ctx.count({ ...dockGallery, visible: true })) > 0) {
+      await ctx.click(dockGallery, { label: "preview-gallery do dock" });
+      const shown = await ctx.tryWait(`__all({ testid: "preview-gallery-view", visible: true }).length`, { predicate: (n) => n > 0, timeout: 5_000 });
+      ctx.expect(shown.ok, "o botão preview-gallery do dock não mostrou a galeria");
+    } else {
+      ctx.expect(false, "preview-gallery não está no dock");
+    }
+  });
+
+  const external = await externalCalls(ctx);
+  rec.counts.external = external;
+  if (external.length > 0) {
+    throw fatal(`Algo tentou abrir fora do app: ${JSON.stringify(external)}`);
+  }
+}
+
+const CAPTURE_PATTERN = /captur|print|screenshot|capture_preview|foto da p/iu;
+
+async function scenarioPreviewLive(ctx) {
+  const { rec } = ctx;
+  await ctx.step("registrar o perfil Claude", () => installProfile(ctx));
+  const server = await startPreviewServer();
+  ctx.cleanup.push(() => server.close());
+  rec.counts.server = server.origin;
+  const master = await ctx.step("projeto e master (API)", async () => {
+    const project = await addProjectApi(ctx, ctx.projectDir);
+    await mkdir(join(project.path, "models"), { recursive: true });
+    await writeFile(join(project.path, "models", "cubo.obj"), CUBE_OBJ);
+    const bot = {
+      id: randomUUID(), name: "Diretor", parentId: null, engine: "claude", accountId: PROFILE_ID,
+      model: MASTER_MODEL, instructions: "", permission: PERMISSION, cwd: project.path, createdAt: Date.now(),
+    };
+    await saveBotApi(ctx, bot);
+    return bot;
+  });
+  await ctx.step("abrir Bots no master", () => openTeamOnMaster(ctx, { master }));
+  rec.counts.externalGuard = await guardExternal(ctx);
+  const chat = T("bot-chat", { botId: master.id }, { visible: true });
+  const prompt = `Abra no visualizador a página ${server.url}, tire um print dela e me diga de que cor é o quadrado grande.`;
+  await ctx.step("pedir print da página", () => sendMessage(ctx, master.id, prompt));
+
+  const observed = { dockUrlAtMs: null, activities: [], steps: [], sawRunning: false };
+  const sentAt = Date.now();
+  await ctx.step("esperar o master abrir, capturar e responder", async () => {
+    let stoppedSince = null;
+    let lastLog = 0;
+    for (;;) {
+      const dom = await ctx.ev(`(() => {
+        const chat = __one(${S(chat)});
+        const activity = chat && chat.querySelector('[data-testid="bot-activity"]');
+        return {
+          running: chat ? chat.getAttribute("data-running") : null,
+          activity: activity ? __text(activity.querySelector(".bot-activity__text") || activity) : null,
+          webviews: __all({ testid: "preview-webview" }).map((el) => el.getAttribute("data-url")),
+          dock: __all(${S(DOCK)}).length,
+        };
+      })()`);
+      const now = Date.now();
+      if (dom.activity && !observed.activities.includes(dom.activity)) observed.activities.push(dom.activity);
+      if (observed.dockUrlAtMs === null && dom.dock > 0 && dom.webviews.some((url) => String(url ?? "").startsWith(server.origin))) {
+        observed.dockUrlAtMs = now - sentAt;
+        await ctx.shot("dock-aberto-pelo-master");
+      }
+      if (dom.running === "true") {
+        observed.sawRunning = true;
+        stoppedSince = null;
+      } else if (observed.sawRunning) {
+        stoppedSince ??= now;
+        if (now - stoppedSince > 3_000) return;
+      }
+      if (now - lastLog > 15_000) {
+        lastLog = now;
+        debug(`[preview-live] t=${fmtMs(now - sentAt)} ${JSON.stringify(dom)}`);
+      }
+      if (now - sentAt > 6 * 60_000) {
+        throw fatal(`Em 6 min o master não terminou. Observado: ${JSON.stringify(observed)}\nTela: ${await ctx.dumpSummary()}`);
+      }
+      await delay(1_000);
+    }
+  });
+
+  const st = await ctx.state();
+  const items = st.conversations[master.id]?.items ?? [];
+  const askIndex = items.findIndex((item) => item.kind === "user" && item.text.includes(server.url));
+  const after = askIndex >= 0 ? items.slice(askIndex + 1) : items;
+  observed.steps = after.filter((item) => item.kind === "step").map((item) => item.text);
+  const answer = [...after].reverse().find((item) => item.kind === "assistant")?.text ?? "";
+  const domAnswers = await ctx.ev(
+    `__all({ testid: "chat-item", attrs: { "data-kind": "assistant" }, within: ${S(chat)} }).map((el) => __text(el))`,
+  );
+  observed.answer = answer.slice(0, 400);
+  observed.pageHits = server.hits("/");
+  observed.external = await externalCalls(ctx);
+  rec.counts.previewLive = observed;
+  await ctx.shot("resposta-do-master");
+
+  const failures = [];
+  if (observed.dockUrlAtMs === null) {
+    failures.push(`open_preview: o dock nunca mostrou uma aba de navegador em ${server.origin} (webview data-url)`);
+  }
+  if (!/vermelh/iu.test(answer)) {
+    failures.push(`resposta: a última resposta do master não diz "vermelh": ${JSON.stringify(answer.slice(0, 300))}`);
+  } else if (!domAnswers.some((text) => /vermelh/iu.test(text))) {
+    failures.push('resposta: o estado tem "vermelh" mas nenhum chat-item[data-kind=assistant] na tela mostra');
+  }
+  const captureEvidence = [...observed.steps, ...observed.activities].filter((text) => CAPTURE_PATTERN.test(text));
+  if (captureEvidence.length === 0) {
+    failures.push(`captura: nenhum step nem bot-activity fala de captura (steps: ${JSON.stringify(observed.steps.slice(-8))}; atividades: ${JSON.stringify(observed.activities)})`);
+  }
+  if (observed.external.length > 0) failures.push(`algo tentou abrir fora do app: ${JSON.stringify(observed.external)}`);
+  if (failures.length > 0) throw fatal(`preview-live falhou:\n${failures.join("\n")}`);
+
+  // Optional: a model file by its project path.
+  await ctx.step("(opcional) abrir models/cubo.obj pelo master", async () => {
+    await sendMessage(ctx, master.id, "Abra no visualizador o arquivo models/cubo.obj");
+    const model = await ctx.tryWait(
+      `(() => {
+        const tab = __all({ testid: "preview-tab" }).find((el) => el.getAttribute("data-kind") === "model");
+        const viewer = __one({ testid: "preview-model", visible: true });
+        return { tab: Boolean(tab), loaded: viewer ? viewer.getAttribute("data-loaded") : null };
+      })()`,
+      { predicate: (value) => value.tab && value.loaded === "true", timeout: 3 * 60_000, interval: 1_000 },
+    );
+    rec.counts.previewLiveModel = model.ok ? model.value : String(model.error?.message ?? "").slice(0, 300);
+    if (!model.ok) ctx.warn("o master não abriu models/cubo.obj numa aba de modelo carregada em 3 min");
+    await ctx.shot("modelo-pelo-master");
+  });
+}
+
+/** Prepared before the app starts (its userData is still empty). */
+const BEFORE_BOOT = {
+  "preview-bots": seedPreviewBots,
+};
+
 const RUNNERS = {
   ui: scenarioUi,
   team: scenarioTeam,
   parallel: scenarioParallel,
   steer: scenarioSteer,
   watch: scenarioWatch,
+  preview: scenarioPreview,
+  "preview-bots": scenarioPreviewBots,
+  "preview-live": scenarioPreviewLive,
 };
 
 // ─── Runner ─────────────────────────────────────────────────────────────────
@@ -2196,6 +3715,7 @@ async function runScenario(id) {
     steps: [],
     counts: {},
     warnings: [],
+    failures: [],
     screenshots: [],
     testidsSeen: [],
     testidsNotSeen: [],
@@ -2220,8 +3740,13 @@ async function runScenario(id) {
   let app = null;
   let cdp = null;
   let ctx = null;
+  let seed = null;
   try {
     await assertNoOtherApp();
+    if (BEFORE_BOOT[id]) {
+      seed = await BEFORE_BOOT[id]({ rec, dir, userData });
+      debug(`[${id}] preparado antes do boot: ${JSON.stringify(seed?.summary ?? null)}`);
+    }
     app = spawnDev({ userData, logPath, cdpPort: PORT });
     currentApp = { cdp: null, child: app.child, state: app.state };
     cdp = await connectRenderer({ child: app.child, state: app.state, debug, cdpPort: PORT });
@@ -2235,14 +3760,21 @@ async function runScenario(id) {
     await waitForPtySpawn(cdp);
     const pageId = (await cdpPageIds().catch(() => []))[0] ?? null;
     ctx = makeCtx({ rec, cdp, dir, logPath, pageId });
+    ctx.seed = seed;
+    ctx.appPid = app.child.pid;
     rec.counts.viewport = await ctx.ev("[innerWidth, innerHeight, devicePixelRatio]");
     rec.bootMs = Date.now() - rec.t0;
     debug(`[${id}] app pronto em ${fmtMs(rec.bootMs)} viewport=${JSON.stringify(rec.counts.viewport)}`);
     await RUNNERS[id](ctx);
+    if (rec.failures.length > 0) {
+      throw fatal(`${rec.failures.length} verificação(ões) falharam:\n- ${rec.failures.join("\n- ")}`);
+    }
     rec.status = "passed";
   } catch (error) {
     rec.status = "failed";
     rec.reason = error instanceof Error ? error.message : String(error);
+    const pending = rec.failures.filter((item) => !rec.reason.includes(item));
+    if (pending.length > 0) rec.reason += `\nAntes disso, também falharam:\n- ${pending.join("\n- ")}`;
     debug(`[${id}] FALHOU ${error instanceof Error ? error.stack ?? error.message : error}`);
     if (ctx) {
       await ctx.shot("FALHA");
@@ -2271,9 +3803,14 @@ async function runScenario(id) {
     }
   } finally {
     rec.durationMs = Date.now() - rec.t0;
+    for (const task of ctx?.cleanup ?? []) {
+      await Promise.resolve()
+        .then(task)
+        .catch((error) => debug(`[${id}] limpeza falhou: ${error instanceof Error ? error.message : error}`));
+    }
     if (ctx) {
       rec.testidsSeen = [...ctx.seen].sort();
-      rec.testidsNotSeen = CONTRACT.filter((testid) => !ctx.seen.has(testid));
+      rec.testidsNotSeen = (SCENARIO_CONTRACT[id] ?? []).filter((testid) => !ctx.seen.has(testid));
     }
     if (app) {
       await stopApp({ cdp, child: app.child, state: app.state }).catch((error) => {
@@ -2309,7 +3846,9 @@ function printSummary() {
   }
   const ran = report.scenarios.filter((rec) => rec.status !== "skipped");
   if (ran.length > 0) {
-    const notSeen = CONTRACT.filter((testid) => ran.every((rec) => rec.testidsNotSeen.includes(testid)));
+    const covering = (testid) => ran.filter((rec) => (SCENARIO_CONTRACT[rec.id] ?? []).includes(testid));
+    const notSeen = [...new Set(ran.flatMap((rec) => SCENARIO_CONTRACT[rec.id] ?? []))]
+      .filter((testid) => covering(testid).every((rec) => rec.testidsNotSeen.includes(testid)));
     if (notSeen.length > 0) lines.push(`data-testid nunca vistos: ${notSeen.join(", ")}`);
   }
   lines.push(`Saída: ${OUT}`);

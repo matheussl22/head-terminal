@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { resetBotsStoreForTests, useBotsStore } from "../../core/bots-store";
+import { resetPreviewStoreForTests, usePreviewStore } from "../../core/preview-store";
 import { BOTS_COMPOSER_VOICE_ID, toggleComposerVoice } from "../../core/bots-voice";
 import { useConfirmDialogStore } from "../../core/confirm-dialog";
 import type { AgentUsage, UsageTarget } from "../../../electron/types/api";
@@ -203,6 +204,7 @@ describe("BotsView", () => {
     (window as unknown as { headTerminal: unknown }).headTerminal = headTerminal;
     vi.stubGlobal("headTerminal", headTerminal);
     resetBotsStoreForTests();
+    resetPreviewStoreForTests();
     useViewModeStore.setState({ mode: "bots" });
     vi.mocked(startVoiceRecording).mockReset().mockResolvedValue(undefined);
     vi.mocked(stopAndTranscribeVoice).mockReset().mockResolvedValue("");
@@ -424,6 +426,25 @@ describe("BotsView", () => {
     return found;
   }
 
+  it("shows and hides the viewer from the chat, and opens the project's files there", async () => {
+    await render(TEAM);
+    await openChild("Texturas");
+
+    expect(testid("bot-preview-toggle").getAttribute("aria-pressed")).toBe("false");
+    await click(testid("bot-preview-toggle"));
+    expect(usePreviewStore.getState().open).toBe(true);
+    expect(testid("bot-preview-toggle").getAttribute("aria-pressed")).toBe("true");
+    await click(testid("bot-preview-toggle"));
+    expect(usePreviewStore.getState().open).toBe(false);
+
+    await click(testid("bot-preview-gallery"));
+    expect(usePreviewStore.getState().open).toBe(true);
+    expect(usePreviewStore.getState().tabs.map((tab) => tab.source)).toEqual([{ kind: "gallery" }]);
+    // Asked again: the same tab.
+    await click(testid("bot-preview-gallery"));
+    expect(usePreviewStore.getState().tabs).toHaveLength(1);
+  });
+
   it("opens a child's own chat, not its master's, its settings on request", async () => {
     await render(TEAM);
     await openChild("Texturas");
@@ -530,10 +551,28 @@ describe("BotsView", () => {
       "stone.png",
       "notes.txt",
     ]);
-    // Not an image or audio: shown in its folder, never run.
+    // Any kind opens in the viewer dock, never in the system's app.
     await click(files.querySelector<HTMLButtonElement>(".bot-file--other .bot-file__name")!);
-    expect(api.revealPath).toHaveBeenCalledWith("C:\\g\\notes.txt");
+    expect(usePreviewStore.getState().open).toBe(true);
+    expect(usePreviewStore.getState().tabs).toEqual([
+      expect.objectContaining({
+        source: { kind: "file", path: "C:\\g\\notes.txt" },
+        pinnedFromBot: true,
+      }),
+    ]);
     expect(api.openPath).not.toHaveBeenCalled();
+    // The thumbnail too, in its own tab, in front.
+    await click(files.querySelector<HTMLButtonElement>('[data-testid="chat-file-open"]')!);
+    const { tabs, activeTabId } = usePreviewStore.getState();
+    expect(tabs.map((tab) => tab.source)).toEqual([
+      { kind: "file", path: "C:\\g\\notes.txt" },
+      { kind: "file", path: "C:\\g\\stone.png" },
+    ]);
+    expect(activeTabId).toBe(tabs[1].id);
+    expect(api.openPath).not.toHaveBeenCalled();
+    // "Mostrar na pasta" stays.
+    await click(files.querySelector<HTMLButtonElement>(".bot-file--other .bot-icon-button")!);
+    expect(api.revealPath).toHaveBeenCalledWith("C:\\g\\notes.txt");
     // Its own turn is running: the picker waits for it.
     expect(host.querySelector<HTMLButtonElement>(".bot-composer .model-picker__trigger")?.disabled).toBe(
       true,

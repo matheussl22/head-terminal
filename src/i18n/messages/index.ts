@@ -5,6 +5,7 @@ import { brainstorm } from "./brainstorm";
 import { core } from "./core";
 import { createSession } from "./create-session";
 import { main } from "./main";
+import { preview } from "./preview";
 import { settings } from "./settings";
 import { sidebar } from "./sidebar";
 import { terminal } from "./terminal";
@@ -17,6 +18,7 @@ const AREAS = {
   core,
   createSession,
   main,
+  preview,
   settings,
   sidebar,
   terminal,

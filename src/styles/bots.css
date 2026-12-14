@@ -2379,41 +2379,41 @@ select.bots-input {
 }
 
 /* Narrow: the panel becomes a drawer over the chat, opened from its header
-   ("Configurar") or by picking a bot in the tree. */
-@media (max-width: 1150px) {
-  .bots-view {
-    grid-template-columns: 240px minmax(0, 1fr);
-  }
+   ("Configurar") or by picking a bot in the tree. Narrow is the view's own
+   width (BotsView measures it), not the window's: the viewer dock beside
+   it takes its share, and the chat keeps a readable width. */
+.bots-view.bots-view--narrow {
+  grid-template-columns: 240px minmax(0, 1fr);
+}
 
-  .bots-view--status {
-    grid-template-columns: minmax(0, 1fr);
-  }
+.bots-view--narrow.bots-view--status {
+  grid-template-columns: minmax(0, 1fr);
+}
 
-  .bots-view--panel-open {
-    grid-template-columns: 240px minmax(0, 1fr);
-  }
+.bots-view--narrow.bots-view--panel-open {
+  grid-template-columns: 240px minmax(0, 1fr);
+}
 
-  /* The panel is a drawer over the chat; it exists only while open. */
-  .bots-view__panel {
-    position: absolute;
-    top: 0;
-    right: 0;
-    bottom: 0;
-    z-index: var(--z-overlay);
-    width: min(360px, 100%);
-    border-left: 1px solid var(--border-default);
-    box-shadow: var(--shadow-menu);
-    animation: bots-drawer-in var(--transition-normal) both;
-  }
+/* The panel is a drawer over the chat; it exists only while open. */
+.bots-view--narrow .bots-view__panel {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: var(--z-overlay);
+  width: min(360px, 100%);
+  border-left: 1px solid var(--border-default);
+  box-shadow: var(--shadow-menu);
+  animation: bots-drawer-in var(--transition-normal) both;
+}
 
-  .bots-view--panel-open .bots-view__scrim {
-    position: absolute;
-    inset: 0;
-    z-index: var(--z-overlay);
-    display: block;
-    background: var(--surface-overlay);
-    opacity: 0.5;
-  }
+.bots-view--narrow.bots-view--panel-open .bots-view__scrim {
+  position: absolute;
+  inset: 0;
+  z-index: var(--z-overlay);
+  display: block;
+  background: var(--surface-overlay);
+  opacity: 0.5;
 }
 
 @keyframes bots-drawer-in {
@@ -2428,23 +2428,25 @@ select.bots-input {
   }
 }
 
-@media (max-width: 900px) {
-  .bots-view {
-    grid-template-columns: 200px minmax(0, 1fr);
-  }
+.bots-view.bots-view--compact {
+  grid-template-columns: 200px minmax(0, 1fr);
+}
 
-  .bots-button__label {
-    display: none;
-  }
+.bots-view--compact.bots-view--status {
+  grid-template-columns: minmax(0, 1fr);
+}
 
-  /* The composer's pill keeps its icon; the popover still says it all. */
-  .model-picker--pill .model-picker__label {
-    display: none;
-  }
+.bots-view--compact .bots-button__label {
+  display: none;
+}
 
-  .bot-chat__folder {
-    display: none;
-  }
+/* The composer's pill keeps its icon; the popover still says it all. */
+.bots-view--compact .model-picker--pill .model-picker__label {
+  display: none;
+}
+
+.bots-view--compact .bot-chat__folder {
+  display: none;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -1,6 +1,8 @@
 // Barrel over lucide-react so swapping the icon set later touches one file.
 import {
   Activity,
+  ArrowLeft,
+  ArrowRight,
   ArrowUpFromLine,
   AudioLines,
   ChevronDown,
@@ -8,17 +10,27 @@ import {
   Command,
   Bird,
   Bot,
+  Box,
   Check,
+  CodeXml,
   Cpu,
   Ellipsis,
+  Eye,
+  ExternalLink,
   File,
+  FileText,
+  Film,
   Folder,
   FolderOpen,
   GitBranch,
+  Globe,
   Grid2x2,
+  Grid3x3,
   HardDrive,
   History,
   Image,
+  ImagePlus,
+  Images,
   LockKeyhole,
   Maximize2,
   MemoryStick,
@@ -30,10 +42,13 @@ import {
   Minus,
   PanelLeftClose,
   PanelLeftOpen,
+  PanelRight,
   Pencil,
   Plus,
   RefreshCw,
   RotateCcw,
+  RotateCw,
+  Scan,
   SendHorizontal,
   Settings2,
   Shield,
@@ -41,6 +56,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Square,
+  SquareDashed,
   SquareSplitHorizontal,
   SquareSplitVertical,
   SquareTerminal,
@@ -48,6 +64,7 @@ import {
   TriangleAlert,
   Trash2,
   Plug,
+  WrapText,
   X,
 } from "lucide-react";
 
@@ -314,4 +331,79 @@ export function IconChevronRight({ className, size = 14 }: IconProps) {
 
 export function IconWarning({ className, size = 14 }: IconProps) {
   return <TriangleAlert className={className} size={size} aria-hidden />;
+}
+
+/** The viewer dock, on the right of the window. */
+export function IconViewer({ className, size = 14 }: IconProps) {
+  return <PanelRight className={className} size={size} aria-hidden />;
+}
+
+/** A web page, in the viewer's browser. */
+export function IconGlobe({ className, size = 14 }: IconProps) {
+  return <Globe className={className} size={size} aria-hidden />;
+}
+
+export function IconArrowLeft({ className, size = 14 }: IconProps) {
+  return <ArrowLeft className={className} size={size} aria-hidden />;
+}
+
+export function IconArrowRight({ className, size = 14 }: IconProps) {
+  return <ArrowRight className={className} size={size} aria-hidden />;
+}
+
+/** Reload a page (vs. IconRefresh: start over). */
+export function IconReload({ className, size = 14 }: IconProps) {
+  return <RotateCw className={className} size={size} aria-hidden />;
+}
+
+export function IconExternal({ className, size = 14 }: IconProps) {
+  return <ExternalLink className={className} size={size} aria-hidden />;
+}
+
+/** A page's DevTools. */
+export function IconDevtools({ className, size = 14 }: IconProps) {
+  return <CodeXml className={className} size={size} aria-hidden />;
+}
+
+export function IconModel({ className, size = 14 }: IconProps) {
+  return <Box className={className} size={size} aria-hidden />;
+}
+
+export function IconVideo({ className, size = 14 }: IconProps) {
+  return <Film className={className} size={size} aria-hidden />;
+}
+
+export function IconFileText({ className, size = 14 }: IconProps) {
+  return <FileText className={className} size={size} aria-hidden />;
+}
+
+export function IconTexture({ className, size = 14 }: IconProps) {
+  return <ImagePlus className={className} size={size} aria-hidden />;
+}
+
+export function IconWireframe({ className, size = 14 }: IconProps) {
+  return <SquareDashed className={className} size={size} aria-hidden />;
+}
+
+export function IconGrid({ className, size = 14 }: IconProps) {
+  return <Grid3x3 className={className} size={size} aria-hidden />;
+}
+
+/** Fit an image to the area. */
+export function IconFit({ className, size = 14 }: IconProps) {
+  return <Scan className={className} size={size} aria-hidden />;
+}
+
+export function IconWrapText({ className, size = 14 }: IconProps) {
+  return <WrapText className={className} size={size} aria-hidden />;
+}
+
+/** "Arquivos do projeto": everything the bots made. */
+export function IconGallery({ className, size = 14 }: IconProps) {
+  return <Images className={className} size={size} aria-hidden />;
+}
+
+/** "Acompanhar": the viewer keeps up with the bot on screen. */
+export function IconFollow({ className, size = 14 }: IconProps) {
+  return <Eye className={className} size={size} aria-hidden />;
 }

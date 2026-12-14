@@ -116,6 +116,16 @@ export const IPC_CHANNELS = {
     /** Main → renderer: a BotsEvent (see src/types/bots.ts). */
     event: "bots:event",
   },
+  preview: {
+    grantFile: "preview:grant-file",
+    reportWebviews: "preview:report-webviews",
+    capture: "preview:capture",
+    openExternal: "preview:open-external",
+    /** Main → renderer: a PreviewOpenRequest (src/types/preview.ts). */
+    openRequest: "preview:open-request",
+    /** Main → renderer: a page in a browser tab asked for a new window. */
+    newWindow: "preview:new-window",
+  },
   remote: {
     getStatus: "remote:get-status",
     setEnabled: "remote:set-enabled",

@@ -653,6 +653,64 @@ describe("BotOrchestrator", () => {
     expect(state.conversations[master.id].activity).toBeUndefined();
   });
 
+  it("lets the master open things in the viewer and look at a page", async () => {
+    await orchestrator.dispose();
+    const opened: unknown[] = [];
+    const captures: Array<[string | undefined, number]> = [];
+    orchestrator = new BotOrchestrator({
+      userDataPath: userData,
+      homeDir: home,
+      launcher: launcher as unknown as AgentProcessLauncher,
+      openPath: async () => undefined,
+      revealPath: () => undefined,
+      env: {},
+      preview: {
+        capturesDir: path.join(userData, "previews", "captures"),
+        requestOpen: (request) => opened.push(request),
+        captureFor: async (urlContains, settleMs) => {
+          captures.push([urlContains, settleMs]);
+          return urlContains === "nada" ? null : { path: "C:\\cap.png", url: "http://127.0.0.1:5173/", title: "Jogo" };
+        },
+      },
+    });
+    await orchestrator.saveBot(master);
+    await mkdir(path.join(project, "models"));
+    await writeFile(path.join(project, "models", "cubo.obj"), "v 0 0 0");
+    const answers: string[] = [];
+    launcher.queue(async (request, control) => {
+      expect(argAfter(request.args, "--add-dir")).toBe(path.join(userData, "previews", "captures"));
+      const config = argAfter(request.args, "--mcp-config");
+      const tools = await rpc(config, "tools/list");
+      expect(tools.result.tools.map((tool: { name: string }) => tool.name)).toEqual(
+        expect.arrayContaining(["open_preview", "capture_preview"]),
+      );
+      const call = async (name: string, args: Record<string, unknown>) => {
+        const reply = await rpc(config, "tools/call", { name, arguments: args });
+        answers.push(`${reply.result.isError ? "ERRO " : ""}${reply.result.content[0].text}`);
+      };
+      await call("open_preview", { url: "http://127.0.0.1:5173", title: "Jogo" });
+      await call("open_preview", { path: "models/cubo.obj" });
+      await call("open_preview", { url: "file:///C:/Windows/win.ini" });
+      await call("open_preview", { path: "models/nada.obj" });
+      await call("capture_preview", { url_contains: "5173", wait_seconds: 1 });
+      await call("capture_preview", { url_contains: "nada" });
+      control.line({ type: "result", is_error: false, result: "ok" });
+      control.close(0);
+    });
+    await orchestrator.send(master.id, "mostra o jogo");
+    await idle(master.id);
+
+    expect(opened).toEqual([
+      { source: { kind: "url", url: "http://127.0.0.1:5173/" }, requestedBy: "Diretor", title: "Jogo" },
+      { source: { kind: "file", path: path.join(project, "models", "cubo.obj") }, requestedBy: "Diretor" },
+    ]);
+    expect(answers[2]).toMatch(/^ERRO Só páginas http/u);
+    expect(answers[3]).toMatch(/^ERRO Arquivo não encontrado/u);
+    expect(answers[4]).toContain("Use a ferramenta Read");
+    expect(answers[5]).toMatch(/^ERRO Nenhuma aba de navegador/u);
+    expect(captures).toEqual([["5173", 1_000], ["nada", 2_000]]);
+  });
+
   it("starts no delegation once the master was stopped", async () => {
     await orchestrator.saveBot(master);
     await orchestrator.saveBot(texturas);
@@ -661,12 +719,19 @@ describe("BotOrchestrator", () => {
     const released = new Promise<void>((resolve) => {
       release = resolve;
     });
+    let started: () => void = () => undefined;
+    const running = new Promise<void>((resolve) => {
+      started = resolve;
+    });
     launcher.queue(async (request) => {
       configPath = argAfter(request.args, "--mcp-config");
+      started();
       await released;
     });
     await orchestrator.send(master.id, "um");
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    // The master's process is up (not a fixed delay: under load it may
+    // take longer than any guess).
+    await running;
     await orchestrator.stop(master.id);
     // A delegate_task that was still in flight when Stop was clicked.
     const late = await rpc(configPath, "tools/call", {

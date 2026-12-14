@@ -57,6 +57,7 @@ import {
 } from "./bots-mcp-server";
 import { codexGeneratedImagesDir, readCodexAccount, type CodexAccountInfo } from "./codex-account";
 import { readModelCatalog } from "./model-catalog";
+import type { PreviewService } from "../preview/preview-service";
 
 /**
  * The bots layer, main side. Owns the team (BotConfig), each master's chat,
@@ -169,6 +170,8 @@ export interface BotOrchestratorOptions {
   log?(event: string, meta?: Record<string, unknown>): void;
   now?: () => number;
   env?: NodeJS.ProcessEnv;
+  /** The viewer, for the master's `open_preview` / `capture_preview`. */
+  preview?: Pick<PreviewService, "requestOpen" | "captureFor" | "capturesDir">;
   /** For tests: an MCP server double. */
   mcp?: Pick<BotsMcpServer, "configFor" | "hookSettingsFor" | "close">;
 }
@@ -278,6 +281,7 @@ export class BotOrchestrator {
   private readonly now: () => number;
   private readonly env: NodeJS.ProcessEnv;
   private readonly mcp: Pick<BotsMcpServer, "configFor" | "hookSettingsFor" | "close">;
+  private readonly preview: BotOrchestratorOptions["preview"];
   private readonly listeners = new Set<Listener>();
 
   private projects: BotProject[] = [];
@@ -311,6 +315,7 @@ export class BotOrchestrator {
     this.log = options.log ?? (() => undefined);
     this.now = options.now ?? Date.now;
     this.env = options.env ?? process.env;
+    this.preview = options.preview;
     this.mcp = options.mcp ?? new BotsMcpServer({
       log: this.log,
       handler: {
@@ -687,6 +692,8 @@ export class BotOrchestrator {
             "--mcp-config", configPath,
             "--allowedTools", `mcp__${BOTS_MCP_SERVER_NAME}`,
             ...(hooksPath ? ["--settings", hooksPath] : []),
+            // The viewer's screenshots, which capture_preview asks it to Read.
+            ...(this.preview ? ["--add-dir", this.preview.capturesDir] : []),
             "--append-system-prompt", this.masterSystemPrompt(bot),
           );
           // A delegation holds its tool call while the child works.
@@ -892,6 +899,13 @@ export class BotOrchestrator {
       "- Confira o resultado antes de responder: leia o código alterado; para imagens e áudio, confira se os arquivos informados existem.",
       "- Responda ao usuário em português do Brasil, curto: o que foi feito, por quem, e os caminhos dos arquivos.",
       "",
+      ...(this.preview
+        ? [
+            "## Visualizador",
+            "O Head Terminal tem um visualizador ao lado do chat do usuário. Use open_preview para mostrar o resultado (a página do jogo rodando em http://localhost:..., uma textura, um modelo 3D, um vídeo) e capture_preview + Read para VER o que uma página renderiza (ex.: conferir uma cena 3D) antes de dizer que ficou pronto.",
+            "",
+          ]
+        : []),
       "## Montar o time",
       "Quando o usuário pedir para criar ou ajustar bots, chame list_bot_options e depois create_bot / update_bot. Escolha para cada bot o motor, a conta, o modelo e o raciocínio adequados à função (Codex para imagens; Claude Code para código, revisão e texto; raciocínio alto só para o que for difícil) e escreva instruções claras. Não crie bots sem o usuário pedir. Depois, diga ao usuário quais bots criou e com que configuração.",
       "",
@@ -1050,6 +1064,35 @@ export class BotOrchestrator {
           additionalProperties: false,
         },
       },
+      ...(this.preview
+        ? [
+            {
+              name: "open_preview",
+              description: "Abre algo no visualizador do Head Terminal, ao lado do chat do usuário: uma página http(s) no navegador embutido (ex.: o servidor de dev do jogo em http://localhost:5173) ou um arquivo (imagem, vídeo, áudio, modelo 3D .obj/.glb/.gltf/.fbx/.stl, texto). Use para mostrar ao usuário o que foi feito.",
+              inputSchema: {
+                type: "object",
+                properties: {
+                  url: { type: "string", description: "Página http(s) para abrir no navegador embutido." },
+                  path: { type: "string", description: "Arquivo para abrir: relativo à pasta do projeto ou absoluto." },
+                  title: { type: "string", description: "Título curto da aba (opcional)." },
+                },
+                additionalProperties: false,
+              },
+            },
+            {
+              name: "capture_preview",
+              description: "Tira um print do que uma aba de navegador do visualizador está mostrando (ex.: a cena 3D renderizada) e devolve o caminho do PNG; depois use a ferramenta Read nesse caminho para ver a imagem. Abra a página antes com open_preview.",
+              inputSchema: {
+                type: "object",
+                properties: {
+                  url_contains: { type: "string", description: "Trecho da URL da aba a capturar (padrão: a aba aberta na tela)." },
+                  wait_seconds: { type: "number", minimum: 0, maximum: 20, description: "Quanto esperar a página desenhar antes do print (padrão 2)." },
+                },
+                additionalProperties: false,
+              },
+            },
+          ]
+        : []),
       {
         name: "cancel_task",
         description: "Cancela uma tarefa em andamento.",
@@ -1145,6 +1188,49 @@ export class BotOrchestrator {
       } catch (error) {
         return { text: errorMessage(error), isError: true };
       }
+    }
+
+    if (name === "open_preview" && this.preview) {
+      const url = typeof args.url === "string" ? args.url.trim() : "";
+      const rawPath = typeof args.path === "string" ? args.path.trim() : "";
+      const title = typeof args.title === "string" ? args.title.trim().slice(0, 80) : undefined;
+      if (url) {
+        let parsed: URL;
+        try {
+          parsed = new URL(url);
+        } catch {
+          return { text: "URL inválida.", isError: true };
+        }
+        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+          return { text: "Só páginas http(s) abrem no navegador embutido.", isError: true };
+        }
+        this.preview.requestOpen({ source: { kind: "url", url: parsed.toString() }, requestedBy: master.name, ...(title ? { title } : {}) });
+        return { text: `Abri ${parsed.toString()} no visualizador do usuário.` };
+      }
+      if (rawPath) {
+        const file = path.resolve(master.cwd ?? this.homeDir, rawPath);
+        const info = await stat(file).catch(() => null);
+        if (!info?.isFile()) return { text: `Arquivo não encontrado: ${file}`, isError: true };
+        this.preview.requestOpen({ source: { kind: "file", path: file }, requestedBy: master.name, ...(title ? { title } : {}) });
+        return { text: `Abri ${file} no visualizador do usuário.` };
+      }
+      return { text: "Passe url ou path.", isError: true };
+    }
+
+    if (name === "capture_preview" && this.preview) {
+      const urlContains = typeof args.url_contains === "string" ? args.url_contains : undefined;
+      const wait = typeof args.wait_seconds === "number" && Number.isFinite(args.wait_seconds)
+        ? Math.min(20, Math.max(0, args.wait_seconds))
+        : 2;
+      this.setActivity({ botId: masterId }, msg.main.bots.activity.capturing, "other");
+      const shot = await this.preview.captureFor(urlContains, wait * 1_000, 15_000);
+      if (!shot) {
+        return {
+          text: "Nenhuma aba de navegador aberta no visualizador. Abra a página com open_preview e tente de novo.",
+          isError: true,
+        };
+      }
+      return { text: `Print salvo em ${shot.path} (página "${shot.title}" — ${shot.url}). Use a ferramenta Read nesse arquivo para ver a imagem.` };
     }
 
     if (name === "cancel_task") {

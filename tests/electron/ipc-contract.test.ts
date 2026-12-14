@@ -174,8 +174,9 @@ describe("Electron IPC contract", () => {
     const channels = flattenChannels(IPC_CHANNELS);
 
     expect(new Set(channels).size).toBe(channels.length);
-    // 83 before the bots layer, which added 16 (src/types/bots.ts BotsApi).
-    expect(channels).toHaveLength(99);
+    // 83 before the bots layer, which added 16 (src/types/bots.ts BotsApi),
+    // and the viewer 6 more (src/types/preview.ts PreviewApi).
+    expect(channels).toHaveLength(105);
     expect(channels.every((channel) => /^[a-z][a-z-]*:[a-z][a-z-]*$/.test(channel))).toBe(true);
   });
 
@@ -195,6 +196,8 @@ describe("Electron IPC contract", () => {
       IPC_CHANNELS.live.delegationProgress,
       IPC_CHANNELS.agentHooks.event,
       IPC_CHANNELS.bots.event,
+      IPC_CHANNELS.preview.openRequest,
+      IPC_CHANNELS.preview.newWindow,
       IPC_CHANNELS.remote.status,
       IPC_CHANNELS.remote.watch,
       IPC_CHANNELS.remote.command,
@@ -809,16 +812,23 @@ describe("Electron IPC contract", () => {
       if (typeof call?.[1] !== "function") {
         throw new Error(`missing ${event} listener`);
       }
-      return call[1] as () => void;
+      return call[1] as (details?: { isMainFrame?: boolean; isSameDocument?: boolean }) => void;
     };
 
-    const onReload = listenerFor("did-start-loading");
+    const onReload = listenerFor("did-start-navigation");
     const onDestroyed = listenerFor("destroyed");
     const onGone = listenerFor("render-process-gone");
 
-    onReload();
+    // A page loading in a <webview> (the viewer's browser) or a subframe,
+    // or an in-page navigation, is not the renderer reloading: the
+    // terminals must survive it.
+    onReload({ isMainFrame: false, isSameDocument: false });
+    onReload({ isMainFrame: true, isSameDocument: true });
+    expect(cleanup).not.toHaveBeenCalled();
+
+    onReload({ isMainFrame: true, isSameDocument: false });
     expect(cleanup).toHaveBeenCalledWith(73);
-    onReload();
+    onReload({ isMainFrame: true, isSameDocument: false });
     expect(cleanup).toHaveBeenCalledTimes(2);
 
     onDestroyed();

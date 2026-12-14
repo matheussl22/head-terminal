@@ -23,6 +23,39 @@ function readProfiles(): ClaudeProfileRef[] {
 
 export const PANEL_OPEN_STORAGE_KEY = "head-terminal.bots.panel-open";
 
+/** Below this width the settings panel is a drawer over the chat: tree,
+ * chat at a readable width and the panel no longer fit side by side. */
+const NARROW_WIDTH = 1150;
+/** Below this, the tree narrows and the header buttons keep their icons. */
+const COMPACT_WIDTH = 900;
+
+/**
+ * The view's own width, as classes. Not the window's: the viewer dock
+ * beside it takes part of the window, and the view must fold its panel
+ * when the dock leaves it too little room, as it does in a small window.
+ */
+function useWidthClasses(element: HTMLElement | null): string {
+  const [width, setWidth] = useState<number | null>(null);
+  useEffect(() => {
+    if (!element || typeof ResizeObserver === "undefined") {
+      return;
+    }
+    const observer = new ResizeObserver((entries) => {
+      const measured = entries[entries.length - 1]?.contentRect.width ?? element.clientWidth;
+      // Parked off-screen it keeps its size; zero only while hidden.
+      if (measured > 0) setWidth(measured);
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [element]);
+  if (width === null) {
+    return "";
+  }
+  return `${width < NARROW_WIDTH ? " bots-view--narrow" : ""}${
+    width < COMPACT_WIDTH ? " bots-view--compact" : ""
+  }`;
+}
+
 // Closed unless the user left it open: the chat is what the view is for.
 function loadPanelOpen(): boolean {
   try {
@@ -130,6 +163,8 @@ export function BotsView({ active }: { active: boolean }) {
   const [panelOpen, setPanelOpenState] = useState(loadPanelOpen);
   const [openError, setOpenError] = useState<string | null>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
+  const [viewElement, setViewElement] = useState<HTMLDivElement | null>(null);
+  const widthClasses = useWidthClasses(viewElement);
 
   useEffect(() => {
     init();
@@ -208,7 +243,7 @@ export function BotsView({ active }: { active: boolean }) {
 
   if (!state) {
     return (
-      <div className="bots-view bots-view--status">
+      <div ref={setViewElement} className={`bots-view bots-view--status${widthClasses}`}>
         {loadError ? (
           <div className="bots-empty">
             <p className="bots-alert bots-alert--danger" role="alert">
@@ -232,7 +267,7 @@ export function BotsView({ active }: { active: boolean }) {
 
   if (state.projects.length === 0 || !activeProjectPath) {
     return (
-      <div className="bots-view bots-view--status">
+      <div ref={setViewElement} className={`bots-view bots-view--status${widthClasses}`}>
         <NoProject onOpen={() => void openProject()} error={openError} />
       </div>
     );
@@ -243,7 +278,10 @@ export function BotsView({ active }: { active: boolean }) {
   const panelShown = panelOpen && Boolean(draft || selectedBot);
 
   return (
-    <div className={`bots-view${panelShown ? " bots-view--panel-open" : ""}`}>
+    <div
+      ref={setViewElement}
+      className={`bots-view${panelShown ? " bots-view--panel-open" : ""}${widthClasses}`}
+    >
       <BotTree
         header={<BotProjectPicker state={state} activeProjectPath={activeProjectPath} />}
         projectPath={activeProjectPath}

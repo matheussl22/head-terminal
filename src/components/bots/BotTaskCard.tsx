@@ -3,6 +3,7 @@ import { memo, useEffect, useRef, useState } from "react";
 import { openLoginTerminal } from "../../core/bots-login";
 import { botsErrorMessage, useBotsStore } from "../../core/bots-store";
 import { logEvent } from "../../core/logger";
+import { openPreview } from "../../core/preview-store";
 import { getLocale, msg } from "../../i18n";
 import { useLocale } from "../../i18n/react";
 import type { BotFileOutput, BotFilePreview, BotTask } from "../../types/bots";
@@ -22,24 +23,24 @@ function botsApi() {
   return window.headTerminal.bots;
 }
 
-/** Opening and revealing go through main, which only touches files some
- * task produced. A failure is logged and shown on the file's row. */
-async function runFileAction(
-  action: "open" | "reveal",
-  path: string,
-): Promise<string | null> {
+/** Revealing goes through main, which only touches files some task
+ * produced. A failure is logged and shown on the file's row. */
+async function revealFile(path: string): Promise<string | null> {
   try {
-    if (action === "open") {
-      await botsApi().openPath(path);
-    } else {
-      await botsApi().revealPath(path);
-    }
+    await botsApi().revealPath(path);
     return null;
   } catch (error) {
     const message = botsErrorMessage(error);
-    logEvent("warn", "bots.file_action_failed", { action, message });
+    logEvent("warn", "bots.file_action_failed", { action: "reveal", message });
     return message;
   }
+}
+
+/** A bot's file opens in the viewer dock, beside the chat — its own viewer
+ * for images, video, sound, text and 3D models, and a card saying why for
+ * anything else; never the system's app. */
+function openInViewer(path: string): void {
+  openPreview({ kind: "file", path }, { pinnedFromBot: true });
 }
 
 /**
@@ -101,7 +102,7 @@ function useFilePreview(file: BotFileOutput, version: number) {
 /**
  * A file a bot produced — by a task or a direct turn of its chat: an image
  * as a thumbnail, audio as a player, anything else as its name; each opens
- * in the system's app or shows in its folder. `version` changes when the
+ * in the viewer dock or shows in its folder. `version` changes when the
  * same path may hold new bytes (a task that finished again), so the preview
  * is read anew.
  */
@@ -118,12 +119,15 @@ export function BotFile({
   const { ref, preview } = useFilePreview(file, version);
   const [error, setError] = useState<string | null>(null);
   // A player that can't load (the page's content policy may not allow
-  // inline media) gives way to the file row, which opens it in the system's
-  // player.
+  // inline media) gives way to the file row, which opens it in the viewer.
   const [playerFailed, setPlayerFailed] = useState(false);
   const name = fileBaseName(file.path);
-  const act = (action: "open" | "reveal") => {
-    void runFileAction(action, file.path).then(setError);
+  const reveal = () => {
+    void revealFile(file.path).then(setError);
+  };
+  const open = () => {
+    setError(null);
+    openInViewer(file.path);
   };
 
   const icon =
@@ -146,8 +150,9 @@ export function BotFile({
         <button
           type="button"
           className="bot-file__thumb"
+          data-testid="chat-file-open"
           title={file.path}
-          onClick={() => act("open")}
+          onClick={open}
         >
           {preview ? (
             <img src={preview.dataUrl} alt={name} draggable={false} />
@@ -171,10 +176,12 @@ export function BotFile({
         <button
           type="button"
           className="bot-file__name"
+          data-testid="chat-file-name"
           title={file.path}
-          // Main only opens images and audio; anything else is shown in its
-          // folder rather than run by whatever the system associates with it.
-          onClick={() => act(file.kind === "other" ? "reveal" : "open")}
+          // The viewer, whatever the kind: it shows what it can and says why
+          // for the rest — a file is never run by whatever the system
+          // associates with it.
+          onClick={open}
         >
           {icon}
           <span>{name}</span>
@@ -184,7 +191,7 @@ export function BotFile({
           className="bot-icon-button"
           title={msg.bots.task.reveal}
           aria-label={msg.bots.task.reveal}
-          onClick={() => act("reveal")}
+          onClick={reveal}
         >
           <IconFolderOpen size={13} />
         </button>

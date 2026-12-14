@@ -54,6 +54,11 @@ import type {
   WritePtyInput,
 } from "../types/api";
 import { IPC_CHANNELS } from "./channels";
+import type {
+  PreviewFileGrant,
+  PreviewOpenRequest,
+  PreviewWebviewInfo,
+} from "../../src/types/preview";
 import {
   BOT_ID_PATTERN,
   BOT_MESSAGE_MAX_LENGTH,
@@ -178,6 +183,15 @@ export interface IpcServices {
   };
   mcp?: {
     list(cwd: string, agent: SupportedAgent): Promise<McpServersPayload>;
+  };
+  /** The viewer (electron/services/preview/preview-service.ts). */
+  preview?: {
+    grantFile(path: string): Promise<PreviewFileGrant>;
+    reportWebviews(list: PreviewWebviewInfo[]): void;
+    capture(webContentsId: number): Promise<{ path: string }>;
+    openExternal(url: string): Promise<void>;
+    onOpenRequest(listener: (request: PreviewOpenRequest) => void): () => void;
+    onNewWindow(listener: (request: { url: string; fromWebContentsId: number }) => void): () => void;
   };
   /** The bots layer (electron/services/bots/bot-orchestrator.ts). Inputs
    * are checked there: a bad config throws a message the user reads. */
@@ -689,6 +703,34 @@ export function registerIpc({
   );
   const unsubscribeBots = services.bots?.onEvent((event) => send(IPC_CHANNELS.bots.event, event));
 
+  handle(IPC_CHANNELS.preview.grantFile, (_event, value) =>
+    services.preview?.grantFile(asString(value, "path", { maxLength: 4_096 })) ?? unsupported("preview.grantFile"),
+  );
+  handle(IPC_CHANNELS.preview.capture, (_event, value) =>
+    services.preview?.capture(positiveInteger(value, "webContentsId", 2 ** 31)) ?? unsupported("preview.capture"),
+  );
+  handle(IPC_CHANNELS.preview.openExternal, (_event, value) =>
+    services.preview?.openExternal(asString(value, "url", { maxLength: 8_192 })) ?? unsupported("preview.openExternal"),
+  );
+  on(IPC_CHANNELS.preview.reportWebviews, (_event, value) => {
+    if (!Array.isArray(value) || value.length > 32) throw new TypeError("webviews must be a short array");
+    services.preview?.reportWebviews(value.map((entry) => {
+      const record = asRecord(entry, "webview");
+      return {
+        webContentsId: positiveInteger(record.webContentsId, "webContentsId", 2 ** 31),
+        url: asString(record.url, "url", { allowEmpty: true, maxLength: 8_192 }),
+        title: asString(record.title, "title", { allowEmpty: true, maxLength: 512 }),
+        active: asBoolean(record.active, "active"),
+      };
+    }));
+  });
+  const unsubscribePreviewOpen = services.preview?.onOpenRequest((request) =>
+    send(IPC_CHANNELS.preview.openRequest, request),
+  );
+  const unsubscribePreviewWindow = services.preview?.onNewWindow((request) =>
+    send(IPC_CHANNELS.preview.newWindow, request),
+  );
+
   on(IPC_CHANNELS.diagnostics.appendEvent, (_event, value) => {
     void services.diagnostics?.appendEvent(
       asString(value, "line", { allowEmpty: true, maxLength: 1_000_000 }),
@@ -789,14 +831,22 @@ export function registerIpc({
   const resetOwnerCleanup = () => {
     cleanupStarted = false;
   };
-  const onRendererReload = () => {
+  /**
+   * The renderer reloading means its terminals are gone with the page: only
+   * a navigation of the window's OWN main frame is one. `did-start-loading`
+   * used to stand in for it, but it also fires when a <webview> in the page
+   * (the viewer's browser tab) starts loading — and every shell of the window
+   * was killed the moment a page opened in the viewer.
+   */
+  const onRendererReload = (details?: { isMainFrame?: boolean; isSameDocument?: boolean }) => {
+    if (details?.isMainFrame === false || details?.isSameDocument === true) return;
     cleanupOwner();
     resetOwnerCleanup();
   };
   window.on("close", onWindowClose);
   window.webContents.on("destroyed", cleanupOwner);
   window.webContents.on("render-process-gone", cleanupOwner);
-  window.webContents.on("did-start-loading", onRendererReload);
+  window.webContents.on("did-start-navigation", onRendererReload);
   // Windows gives F10 to the native menu bar before the page sees it, so the
   // brainstorm shortcuts are caught here and forwarded instead: F10 pauses or
   // resumes the voice, F11 ends the brainstorm.
@@ -834,6 +884,8 @@ export function registerIpc({
     if (!contents || contents.isDestroyed()) cleanupOwner();
     unsubscribeAgentHooks?.();
     unsubscribeBots?.();
+    unsubscribePreviewOpen?.();
+    unsubscribePreviewWindow?.();
     unsubscribeRemoteStatus?.();
     services.remote?.attachRenderer(null);
     registeredHandles.forEach((channel) => ipcMain.removeHandler(channel));
@@ -844,7 +896,7 @@ export function registerIpc({
     if (contents && !contents.isDestroyed()) {
       contents.removeListener("destroyed", cleanupOwner);
       contents.removeListener("render-process-gone", cleanupOwner);
-      contents.removeListener("did-start-loading", onRendererReload);
+      contents.removeListener("did-start-navigation", onRendererReload);
       contents.removeListener("before-input-event", onBeforeInput);
     }
   };

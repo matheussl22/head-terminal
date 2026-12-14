@@ -31,7 +31,10 @@ import { useGitContextWatchers } from "../../hooks/useGitContext";
 import { useSessionHibernation } from "../../hooks/useSessionHibernation";
 import { startRemoteBridge } from "../../core/remote-bridge";
 import { startClaudeProfileSync } from "../../core/bots-profiles";
+import { startPreviewBridge } from "../../core/preview-bridge";
+import { startPreviewFollow } from "../../core/preview-follow";
 import { BotsView } from "../bots/BotsView";
+import { PreviewDock } from "../preview/PreviewDock";
 import { AgentToolbar } from "./AgentToolbar";
 import { CommandPalette } from "./CommandPalette";
 import { SessionSidebar } from "./SessionSidebar";
@@ -97,6 +100,11 @@ export function AppShell({
   useEffect(() => startRemoteBridge(), []);
   // Main needs the Claude profiles' names for the bots (see bots-profiles).
   useEffect(() => startClaudeProfileSync(), []);
+  // What main asks the viewer to show (a master bot's open_preview, a page
+  // opening a window), heard once, from both views.
+  useEffect(() => startPreviewBridge(), []);
+  // "Acompanhar": a file the bot on screen makes comes up in the viewer.
+  useEffect(() => startPreviewFollow(), []);
 
   // Trocar de sessão/pane leva o foco do teclado direto ao terminal ativo —
   // sem isso, digitar após selecionar na sidebar ia para o void. Com a visão
@@ -255,53 +263,56 @@ export function AppShell({
         onOpenSettings={() => setSettingsOpen(true)}
       />
       <div className="app-shell__body">
-        <div
-          ref={terminalsLayerRef}
-          className={`app-shell__layer app-shell__terminals${
-            viewMode === "terminals" ? "" : " app-shell__layer--parked"
-          }`}
-          inert={viewMode !== "terminals"}
-        >
-          <SessionSidebar
-            sessions={sessions}
-            onCreateSession={onCreateSession}
-            renameSessionId={renameSessionId}
-            onRenameComplete={clearRenameRequest}
-            onRenameRequest={requestRename}
-          />
-          <main className="app-shell__main">
-            {projectsEnabled && activeSessionId === null && activeProject && (
-              <EmptyProject
-                name={activeProject.name}
-                cwd={activeProject.cwd}
-                onCreateSession={onCreateSession}
-              />
-            )}
-            {sessions.map((session) => (
-              <SessionWorkspace
-                key={session.id}
-                session={session}
-                isVisible={session.id === activeSessionId}
-                shouldSpawn={Boolean(spawnedSessionIds[session.id])}
-                searchPaneId={searchPaneId}
-                onCloseSearch={() => setSearchPaneId(null)}
-              />
-            ))}
-            {activeSessionId && !spawnedSessionIds[activeSessionId] && (
-              <HibernatedSessionPlaceholder sessionId={activeSessionId} />
-            )}
-          </main>
-        </div>
-        {botsMounted && (
+        <div className="app-shell__views">
           <div
-            className={`app-shell__layer app-shell__bots${
-              viewMode === "bots" ? "" : " app-shell__layer--parked"
+            ref={terminalsLayerRef}
+            className={`app-shell__layer app-shell__terminals${
+              viewMode === "terminals" ? "" : " app-shell__layer--parked"
             }`}
-            inert={viewMode !== "bots"}
+            inert={viewMode !== "terminals"}
           >
-            <BotsView active={viewMode === "bots"} />
+            <SessionSidebar
+              sessions={sessions}
+              onCreateSession={onCreateSession}
+              renameSessionId={renameSessionId}
+              onRenameComplete={clearRenameRequest}
+              onRenameRequest={requestRename}
+            />
+            <main className="app-shell__main">
+              {projectsEnabled && activeSessionId === null && activeProject && (
+                <EmptyProject
+                  name={activeProject.name}
+                  cwd={activeProject.cwd}
+                  onCreateSession={onCreateSession}
+                />
+              )}
+              {sessions.map((session) => (
+                <SessionWorkspace
+                  key={session.id}
+                  session={session}
+                  isVisible={session.id === activeSessionId}
+                  shouldSpawn={Boolean(spawnedSessionIds[session.id])}
+                  searchPaneId={searchPaneId}
+                  onCloseSearch={() => setSearchPaneId(null)}
+                />
+              ))}
+              {activeSessionId && !spawnedSessionIds[activeSessionId] && (
+                <HibernatedSessionPlaceholder sessionId={activeSessionId} />
+              )}
+            </main>
           </div>
-        )}
+          {botsMounted && (
+            <div
+              className={`app-shell__layer app-shell__bots${
+                viewMode === "bots" ? "" : " app-shell__layer--parked"
+              }`}
+              inert={viewMode !== "bots"}
+            >
+              <BotsView active={viewMode === "bots"} />
+            </div>
+          )}
+        </div>
+        <PreviewDock />
       </div>
 
       <CommandPalette

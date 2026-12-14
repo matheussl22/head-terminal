@@ -84,6 +84,10 @@ export function describeClaudeTool(name: string, input: Record<string, unknown>)
         case "create_bot":
         case "update_bot":
           return activity.buildingTeam(bot);
+        case "open_preview":
+          return msg.main.bots.steps.openingPreview;
+        case "capture_preview":
+          return activity.capturing;
         default:
           return null;
       }
