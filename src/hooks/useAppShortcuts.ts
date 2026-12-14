@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 
+import { toggleComposerVoice } from "../core/bots-voice";
 import { isMacHost } from "../core/platform-info";
 import { collectPaneIds } from "../core/session-layout";
 import {
@@ -19,6 +20,11 @@ import { revealPane, toggleActivePaneMinimized } from "../core/pane-minimize";
 import { hasPrimaryModifier, splitShortcutDirection } from "../core/shortcuts";
 import { DEFAULT_FONT_SIZE, applyFontSize } from "../core/terminal-font-size";
 import { loadFontSize } from "../core/ui-preferences";
+import {
+  isTerminalsViewShown,
+  showTerminalsView,
+  toggleViewMode,
+} from "../core/view-mode";
 import { toggleVoiceInput } from "../core/voice-input";
 
 const NOTIFY_DEBOUNCE_MS = 300;
@@ -36,6 +42,9 @@ export function useActivityNotifications(): void {
       const { sessions, activeSessionId, paneRuntime, spawnedSessionIds } =
         useSessionStore.getState();
       const windowFocused = document.hasFocus();
+      // With the Bots view in front the active session is not on screen:
+      // what it asks for is news, like any other session's.
+      const terminalsShown = isTerminalsViewShown();
       const finishedPaneIds = new Set<string>();
       for (const session of sessions) {
         const paneIds = collectPaneIds(session.layout);
@@ -47,7 +56,7 @@ export function useActivityNotifications(): void {
           options,
         );
         notifySessionStatus(session.id, notification, {
-          sessionActive: session.id === activeSessionId,
+          sessionActive: terminalsShown && session.id === activeSessionId,
           windowFocused,
         });
         // Every finished turn is its own news: a sibling still working (or
@@ -114,6 +123,7 @@ export function useActivityNotifications(): void {
         if (paneId && collectPaneIds(session.layout).includes(paneId)) {
           revealPane(paneId);
         } else {
+          showTerminalsView();
           state.setActiveSessionId(sessionId);
         }
       },
@@ -228,9 +238,33 @@ export function useKeyboardShortcuts(options: {
         return;
       }
 
+      // Terminais ⇄ Bots, from anywhere — a pane, the chat's composer.
+      if (mod && event.shiftKey && !event.altKey && event.key.toLowerCase() === "b") {
+        event.preventDefault();
+        toggleViewMode();
+        return;
+      }
+
       if (mod && event.shiftKey && event.key.toLowerCase() === "n") {
         event.preventDefault();
+        // A new session is a terminal: it opens where it can be seen.
+        showTerminalsView();
         options.onCreateSession();
+        return;
+      }
+
+      // F9 in the Bots view dictates into the selected master's chat (the
+      // terminals' F9 below would record into a pane nobody can see).
+      if (event.key === "F9" && !isTerminalsViewShown()) {
+        event.preventDefault();
+        toggleComposerVoice();
+        return;
+      }
+
+      // Everything below acts on the active pane or session, which the Bots
+      // view hides: closing, splitting or talking to a terminal nobody can
+      // see is never what the key meant there.
+      if (!isTerminalsViewShown()) {
         return;
       }
 

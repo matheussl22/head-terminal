@@ -26,6 +26,7 @@ import { logEvent } from "./logger";
 import { gitContextsEqual } from "./git-context-utils";
 import type { MinimizedPane } from "./minimized-panes";
 import { samePath } from "./path-utils";
+import { isTerminalsViewShown } from "./view-mode";
 import {
   loadClaudeBypassPermissions,
   loadProjectsEnabled,
@@ -658,10 +659,11 @@ function isWindowAttended(): boolean {
 }
 
 /** Someone is looking at this pane right now: it is the focused pane of the
- * session on screen, not minimized or hidden behind a zoomed sibling, and the
- * window itself is in front of the user. */
+ * session on screen, not minimized or hidden behind a zoomed sibling, the
+ * terminals are not parked behind the Bots view, and the window itself is in
+ * front of the user. */
 function isPaneWatched(state: SessionStore, paneId: string): boolean {
-  if (state.activePaneId !== paneId) {
+  if (state.activePaneId !== paneId || !isTerminalsViewShown()) {
     return false;
   }
   const session = state.sessions.find((item) => item.id === state.activeSessionId);

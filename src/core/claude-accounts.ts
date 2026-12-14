@@ -7,6 +7,26 @@ const DEFAULT_NAME_KEY = "head-terminal.claude-default-account-name";
 
 export const DEFAULT_CLAUDE_ACCOUNT_ID = "default";
 
+const profileListeners = new Set<() => void>();
+
+/**
+ * Called after a profile is created, renamed or deleted. The bots read the
+ * profile names (main lets a master pick accounts by name), and the bot
+ * editor lists them: both follow Settings without a reload.
+ */
+export function subscribeClaudeProfiles(listener: () => void): () => void {
+  profileListeners.add(listener);
+  return () => {
+    profileListeners.delete(listener);
+  };
+}
+
+function notifyProfilesChanged(): void {
+  for (const listener of profileListeners) {
+    listener();
+  }
+}
+
 export interface ClaudeAccountProfile {
   id: string;
   name: string;
@@ -113,6 +133,7 @@ export function createClaudeAccountProfile(
   };
 
   localStorage.setItem(STORAGE_KEY, JSON.stringify([...profiles, profile]));
+  notifyProfilesChanged();
   return profile;
 }
 
@@ -122,6 +143,7 @@ export function renameClaudeAccountProfile(id: string, name: string): void {
 
   if (id === DEFAULT_CLAUDE_ACCOUNT_ID) {
     localStorage.setItem(DEFAULT_NAME_KEY, trimmedName);
+    notifyProfilesChanged();
     return;
   }
 
@@ -137,6 +159,7 @@ export function renameClaudeAccountProfile(id: string, name: string): void {
       ),
     ),
   );
+  notifyProfilesChanged();
 }
 
 export function deleteClaudeAccountProfile(id: string): void {
@@ -152,6 +175,7 @@ export function deleteClaudeAccountProfile(id: string): void {
     STORAGE_KEY,
     JSON.stringify(profiles.filter((profile) => profile.id !== id)),
   );
+  notifyProfilesChanged();
 }
 
 export function getClaudeAccountProfile(

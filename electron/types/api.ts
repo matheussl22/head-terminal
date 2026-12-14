@@ -1,4 +1,5 @@
 import type { LanguagePreference, Locale } from "../../src/i18n/locale";
+import type { BotsApi } from "../../src/types/bots";
 import type {
   RemoteChatSource,
   RemoteCommandReply,
@@ -580,6 +581,8 @@ export interface HeadTerminalApi {
   migration: {
     loadPreferences(): Promise<MigratedPreferences>;
   };
+  /** The bots layer (see src/types/bots.ts). */
+  bots: BotsApi;
   /** The phone remote (see src/types/remote.ts). */
   remote: {
     getStatus(): Promise<RemoteStatus>;

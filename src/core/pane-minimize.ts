@@ -1,5 +1,6 @@
 import { useSessionStore } from "./session-manager";
 import { getTerminal } from "./terminal-registry";
+import { showTerminalsView } from "./view-mode";
 
 /**
  * Minimizing and restoring a terminal, with a bit of motion: a bare outline
@@ -79,8 +80,12 @@ export function restorePaneWithMotion(paneId: string): void {
  * the active one: activePaneId does not change then, AppShell does not
  * refocus, and the keyboard would stay on the chip that was clicked (Enter
  * would click it again instead of answering the agent).
+ *
+ * From the Bots view it switches back to the terminals first: whatever
+ * asked for this pane wants it on screen.
  */
 export function revealPane(paneId: string): void {
+  showTerminalsView();
   const state = useSessionStore.getState();
   if (state.minimizedPanes[paneId]) {
     restorePaneWithMotion(paneId);

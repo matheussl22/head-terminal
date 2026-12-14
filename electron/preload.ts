@@ -15,6 +15,7 @@ import type {
   RemoteCommandRequest,
   RemoteStatus,
 } from "../src/types/remote";
+import type { BotsEvent } from "../src/types/bots";
 
 type Delivery = (payload: unknown) => void;
 
@@ -228,6 +229,27 @@ const api: HeadTerminalApi = {
   migration: {
     loadPreferences: () =>
       ipcRenderer.invoke(IPC_CHANNELS.migration.loadPreferences),
+  },
+  bots: {
+    getState: () => ipcRenderer.invoke(IPC_CHANNELS.bots.getState),
+    addProject: (path) => ipcRenderer.invoke(IPC_CHANNELS.bots.addProject, path),
+    removeProject: (path) => ipcRenderer.invoke(IPC_CHANNELS.bots.removeProject, path),
+    saveBot: (bot) => ipcRenderer.invoke(IPC_CHANNELS.bots.saveBot, bot),
+    deleteBot: (botId) => ipcRenderer.invoke(IPC_CHANNELS.bots.deleteBot, botId),
+    send: (botId, text) => ipcRenderer.invoke(IPC_CHANNELS.bots.send, botId, text),
+    stop: (botId) => ipcRenderer.invoke(IPC_CHANNELS.bots.stop, botId),
+    newConversation: (botId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.bots.newConversation, botId),
+    cancelTask: (taskId) => ipcRenderer.invoke(IPC_CHANNELS.bots.cancelTask, taskId),
+    getAccounts: () => ipcRenderer.invoke(IPC_CHANNELS.bots.getAccounts),
+    setClaudeProfiles: (profiles) =>
+      ipcRenderer.invoke(IPC_CHANNELS.bots.setClaudeProfiles, profiles),
+    listModels: (engine, accountId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.bots.listModels, engine, accountId),
+    readPreview: (path) => ipcRenderer.invoke(IPC_CHANNELS.bots.readPreview, path),
+    openPath: (path) => ipcRenderer.invoke(IPC_CHANNELS.bots.openPath, path),
+    revealPath: (path) => ipcRenderer.invoke(IPC_CHANNELS.bots.revealPath, path),
+    onEvent: (callback) => subscribe<BotsEvent>(IPC_CHANNELS.bots.event, callback),
   },
   remote: {
     getStatus: () => ipcRenderer.invoke(IPC_CHANNELS.remote.getStatus),

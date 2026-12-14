@@ -54,6 +54,16 @@ import type {
   WritePtyInput,
 } from "../types/api";
 import { IPC_CHANNELS } from "./channels";
+import {
+  BOT_ID_PATTERN,
+  BOT_MESSAGE_MAX_LENGTH,
+  type BotAccountsInfo,
+  type BotClaudeProfile,
+  type BotFilePreview,
+  type BotModelCatalog,
+  type BotsEvent,
+  type BotsState,
+} from "../../src/types/bots";
 import type {
   RemoteChatSource,
   RemoteCommandReply,
@@ -168,6 +178,26 @@ export interface IpcServices {
   };
   mcp?: {
     list(cwd: string, agent: SupportedAgent): Promise<McpServersPayload>;
+  };
+  /** The bots layer (electron/services/bots/bot-orchestrator.ts). Inputs
+   * are checked there: a bad config throws a message the user reads. */
+  bots?: {
+    getState(): Promise<BotsState>;
+    addProject(path: string): Promise<BotsState>;
+    removeProject(path: string): Promise<BotsState>;
+    saveBot(bot: unknown): Promise<BotsState>;
+    deleteBot(botId: string): Promise<BotsState>;
+    send(botId: string, text: string): Promise<void>;
+    stop(botId: string): Promise<void>;
+    newConversation(botId: string): Promise<void>;
+    setClaudeProfiles(profiles: BotClaudeProfile[]): Promise<void>;
+    cancelTask(taskId: string): Promise<void>;
+    getAccounts(): Promise<BotAccountsInfo>;
+    listModels(engine: "claude" | "codex", accountId: string): Promise<BotModelCatalog>;
+    readPreview(path: string): Promise<BotFilePreview | null>;
+    openPath(path: string): Promise<void>;
+    revealPath(path: string): Promise<void>;
+    onEvent(listener: (event: BotsEvent) => void): () => void;
   };
   usage?: {
     get(target: UsageTarget, refresh: boolean): Promise<AgentUsage | null>;
@@ -594,6 +624,71 @@ export function registerIpc({
     send(IPC_CHANNELS.agentHooks.event, payload),
   );
 
+  const botId = (value: unknown, field: string): string => {
+    const id = asString(value, field, { maxLength: 64 });
+    if (!BOT_ID_PATTERN.test(id)) throw new TypeError(`${field} is invalid`);
+    return id;
+  };
+  const botFile = (value: unknown): string => asString(value, "path", { maxLength: 4_096 });
+  handle(IPC_CHANNELS.bots.getState, () =>
+    services.bots?.getState() ?? unsupported("bots.getState"),
+  );
+  handle(IPC_CHANNELS.bots.addProject, (_event, value) =>
+    services.bots?.addProject(asString(value, "path", { maxLength: 4_096 })) ?? unsupported("bots.addProject"),
+  );
+  handle(IPC_CHANNELS.bots.removeProject, (_event, value) =>
+    services.bots?.removeProject(asString(value, "path", { maxLength: 4_096 })) ?? unsupported("bots.removeProject"),
+  );
+  handle(IPC_CHANNELS.bots.saveBot, (_event, value) =>
+    services.bots?.saveBot(asRecord(value, "bot")) ?? unsupported("bots.saveBot"),
+  );
+  handle(IPC_CHANNELS.bots.deleteBot, (_event, value) =>
+    services.bots?.deleteBot(botId(value, "botId")) ?? unsupported("bots.deleteBot"),
+  );
+  handle(IPC_CHANNELS.bots.send, (_event, target, text) =>
+    services.bots?.send(
+      botId(target, "botId"),
+      asString(text, "text", { allowEmpty: true, maxLength: BOT_MESSAGE_MAX_LENGTH + 1_000 }),
+    ) ?? unsupported("bots.send"),
+  );
+  handle(IPC_CHANNELS.bots.stop, (_event, value) =>
+    services.bots?.stop(botId(value, "botId")) ?? unsupported("bots.stop"),
+  );
+  handle(IPC_CHANNELS.bots.newConversation, (_event, value) =>
+    services.bots?.newConversation(botId(value, "botId")) ?? unsupported("bots.newConversation"),
+  );
+  handle(IPC_CHANNELS.bots.setClaudeProfiles, (_event, value) => {
+    if (!Array.isArray(value) || value.length > 64) throw new TypeError("profiles must be a short array");
+    const profiles = value.map((entry) => {
+      const record = asRecord(entry, "profile");
+      return {
+        id: botId(record.id, "profile.id"),
+        name: asString(record.name, "profile.name", { maxLength: 80 }),
+      };
+    });
+    return services.bots?.setClaudeProfiles(profiles) ?? unsupported("bots.setClaudeProfiles");
+  });
+  handle(IPC_CHANNELS.bots.cancelTask, (_event, value) =>
+    services.bots?.cancelTask(asString(value, "taskId", { maxLength: 64 })) ?? unsupported("bots.cancelTask"),
+  );
+  handle(IPC_CHANNELS.bots.getAccounts, () =>
+    services.bots?.getAccounts() ?? unsupported("bots.getAccounts"),
+  );
+  handle(IPC_CHANNELS.bots.listModels, (_event, engine, accountId) => {
+    if (engine !== "claude" && engine !== "codex") throw new TypeError("engine is invalid");
+    return services.bots?.listModels(engine, botId(accountId, "accountId")) ?? unsupported("bots.listModels");
+  });
+  handle(IPC_CHANNELS.bots.readPreview, (_event, value) =>
+    services.bots?.readPreview(botFile(value)) ?? unsupported("bots.readPreview"),
+  );
+  handle(IPC_CHANNELS.bots.openPath, (_event, value) =>
+    services.bots?.openPath(botFile(value)) ?? unsupported("bots.openPath"),
+  );
+  handle(IPC_CHANNELS.bots.revealPath, (_event, value) =>
+    services.bots?.revealPath(botFile(value)) ?? unsupported("bots.revealPath"),
+  );
+  const unsubscribeBots = services.bots?.onEvent((event) => send(IPC_CHANNELS.bots.event, event));
+
   on(IPC_CHANNELS.diagnostics.appendEvent, (_event, value) => {
     void services.diagnostics?.appendEvent(
       asString(value, "line", { allowEmpty: true, maxLength: 1_000_000 }),
@@ -727,23 +822,30 @@ export function registerIpc({
   window.webContents.on("before-input-event", onBeforeInput);
 
   const remove = () => {
+    // Called from the window's "closed" event too, when the BrowserWindow
+    // itself is already destroyed: even reading `window.webContents` then
+    // throws ("Object has been destroyed"), which used to abort this whole
+    // cleanup at its first line.
+    const windowGone = window.isDestroyed();
+    const contents = windowGone ? null : window.webContents;
     // A window that is already gone must not leave its PTYs behind: on macOS
     // the app keeps running after its window closes, so a leak here would be
     // a shell per closed window until quit.
-    if (window.webContents.isDestroyed()) cleanupOwner();
+    if (!contents || contents.isDestroyed()) cleanupOwner();
     unsubscribeAgentHooks?.();
+    unsubscribeBots?.();
     unsubscribeRemoteStatus?.();
     services.remote?.attachRenderer(null);
     registeredHandles.forEach((channel) => ipcMain.removeHandler(channel));
     registeredListeners.forEach(([channel, listener]) =>
       ipcMain.removeListener(channel, listener),
     );
-    window.removeListener("close", onWindowClose);
-    if (!window.webContents.isDestroyed()) {
-      window.webContents.removeListener("destroyed", cleanupOwner);
-      window.webContents.removeListener("render-process-gone", cleanupOwner);
-      window.webContents.removeListener("did-start-loading", onRendererReload);
-      window.webContents.removeListener("before-input-event", onBeforeInput);
+    if (!windowGone) window.removeListener("close", onWindowClose);
+    if (contents && !contents.isDestroyed()) {
+      contents.removeListener("destroyed", cleanupOwner);
+      contents.removeListener("render-process-gone", cleanupOwner);
+      contents.removeListener("did-start-loading", onRendererReload);
+      contents.removeListener("before-input-event", onBeforeInput);
     }
   };
   removeCurrentHandlers = remove;

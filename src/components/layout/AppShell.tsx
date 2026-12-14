@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { clearAgentSession } from "../../actions/clearAgentSession";
 import {
@@ -19,6 +19,7 @@ import {
 import { useSessionStore } from "../../core/session-manager";
 import { matchesShortcut } from "../../core/shortcuts";
 import { getTerminal } from "../../core/terminal-registry";
+import { isTerminalsViewShown, useViewModeStore } from "../../core/view-mode";
 import { msg } from "../../i18n";
 import { useLocale } from "../../i18n/react";
 import {
@@ -29,6 +30,8 @@ import {
 import { useGitContextWatchers } from "../../hooks/useGitContext";
 import { useSessionHibernation } from "../../hooks/useSessionHibernation";
 import { startRemoteBridge } from "../../core/remote-bridge";
+import { startClaudeProfileSync } from "../../core/bots-profiles";
+import { BotsView } from "../bots/BotsView";
 import { AgentToolbar } from "./AgentToolbar";
 import { CommandPalette } from "./CommandPalette";
 import { SessionSidebar } from "./SessionSidebar";
@@ -92,15 +95,51 @@ export function AppShell({
   useGitContextWatchers(sessions);
   useSessionHibernation();
   useEffect(() => startRemoteBridge(), []);
+  // Main needs the Claude profiles' names for the bots (see bots-profiles).
+  useEffect(() => startClaudeProfileSync(), []);
 
   // Trocar de sessão/pane leva o foco do teclado direto ao terminal ativo —
-  // sem isso, digitar após selecionar na sidebar ia para o void.
+  // sem isso, digitar após selecionar na sidebar ia para o void. Com a visão
+  // Bots na frente, não: o terminal está estacionado fora da tela.
   const activePaneId = useSessionStore((state) => state.activePaneId);
   useEffect(() => {
-    if (activePaneId) {
+    if (activePaneId && isTerminalsViewShown()) {
       getTerminal(activePaneId)?.terminal.focus();
     }
   }, [activePaneId]);
+
+  // Terminais ⇄ Bots. The terminals are never unmounted nor resized by the
+  // switch (see .app-shell__layer): only parked off-screen, like a hidden
+  // session. The Bots view mounts the first time it is opened and then stays,
+  // parked the same way, so its chat keeps its scroll and unsent text.
+  const viewMode = useViewModeStore((state) => state.mode);
+  const [botsMounted, setBotsMounted] = useState(viewMode === "bots");
+  if (viewMode === "bots" && !botsMounted) {
+    setBotsMounted(true);
+  }
+  const terminalsLayerRef = useRef<HTMLDivElement>(null);
+  const firstViewRef = useRef(true);
+  useEffect(() => {
+    if (firstViewRef.current) {
+      firstViewRef.current = false;
+      return;
+    }
+    if (viewMode === "bots") {
+      // `inert` already keeps the parked terminals from taking focus; this
+      // drops the one they had, so no keystroke lands in a hidden pty.
+      const focused = document.activeElement;
+      if (focused instanceof HTMLElement && terminalsLayerRef.current?.contains(focused)) {
+        focused.blur();
+      }
+      return;
+    }
+    const { activePaneId: paneId, markActivePaneSeen } = useSessionStore.getState();
+    // Back on screen: a turn that ended there meanwhile is read now.
+    markActivePaneSeen();
+    if (paneId) {
+      requestAnimationFrame(() => getTerminal(paneId)?.terminal.focus());
+    }
+  }, [viewMode]);
 
   useEffect(() => {
     checkpoint("js.app_shell.visible", {
@@ -182,6 +221,10 @@ export function AppShell({
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      // /clear goes to the active terminal, which the Bots view hides.
+      if (!isTerminalsViewShown()) {
+        return;
+      }
       if (matchesShortcut(event, HARD_CLEAR_SHORTCUT)) {
         event.preventDefault();
         clearAgentSession("hard");
@@ -212,35 +255,53 @@ export function AppShell({
         onOpenSettings={() => setSettingsOpen(true)}
       />
       <div className="app-shell__body">
-        <SessionSidebar
-          sessions={sessions}
-          onCreateSession={onCreateSession}
-          renameSessionId={renameSessionId}
-          onRenameComplete={clearRenameRequest}
-          onRenameRequest={requestRename}
-        />
-        <main className="app-shell__main">
-          {projectsEnabled && activeSessionId === null && activeProject && (
-            <EmptyProject
-              name={activeProject.name}
-              cwd={activeProject.cwd}
-              onCreateSession={onCreateSession}
-            />
-          )}
-          {sessions.map((session) => (
-            <SessionWorkspace
-              key={session.id}
-              session={session}
-              isVisible={session.id === activeSessionId}
-              shouldSpawn={Boolean(spawnedSessionIds[session.id])}
-              searchPaneId={searchPaneId}
-              onCloseSearch={() => setSearchPaneId(null)}
-            />
-          ))}
-          {activeSessionId && !spawnedSessionIds[activeSessionId] && (
-            <HibernatedSessionPlaceholder sessionId={activeSessionId} />
-          )}
-        </main>
+        <div
+          ref={terminalsLayerRef}
+          className={`app-shell__layer app-shell__terminals${
+            viewMode === "terminals" ? "" : " app-shell__layer--parked"
+          }`}
+          inert={viewMode !== "terminals"}
+        >
+          <SessionSidebar
+            sessions={sessions}
+            onCreateSession={onCreateSession}
+            renameSessionId={renameSessionId}
+            onRenameComplete={clearRenameRequest}
+            onRenameRequest={requestRename}
+          />
+          <main className="app-shell__main">
+            {projectsEnabled && activeSessionId === null && activeProject && (
+              <EmptyProject
+                name={activeProject.name}
+                cwd={activeProject.cwd}
+                onCreateSession={onCreateSession}
+              />
+            )}
+            {sessions.map((session) => (
+              <SessionWorkspace
+                key={session.id}
+                session={session}
+                isVisible={session.id === activeSessionId}
+                shouldSpawn={Boolean(spawnedSessionIds[session.id])}
+                searchPaneId={searchPaneId}
+                onCloseSearch={() => setSearchPaneId(null)}
+              />
+            ))}
+            {activeSessionId && !spawnedSessionIds[activeSessionId] && (
+              <HibernatedSessionPlaceholder sessionId={activeSessionId} />
+            )}
+          </main>
+        </div>
+        {botsMounted && (
+          <div
+            className={`app-shell__layer app-shell__bots${
+              viewMode === "bots" ? "" : " app-shell__layer--parked"
+            }`}
+            inert={viewMode !== "bots"}
+          >
+            <BotsView active={viewMode === "bots"} />
+          </div>
+        )}
       </div>
 
       <CommandPalette

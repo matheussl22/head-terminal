@@ -1,7 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { sendAgentCommand } from "../../actions/sendAgentCommand";
-import { PALETTE_ACTIONS, type ToolbarCommand } from "../../config/toolbar";
+import {
+  PALETTE_ACTIONS,
+  VIEW_SWITCH_SHORTCUT,
+  type ToolbarCommand,
+} from "../../config/toolbar";
 import { exportDiagnosticBundle } from "../../core/export-diagnostic";
 import { runGhostGlyphDiagnostic } from "../../core/ghost-glyph-diagnostic";
 import { logError } from "../../core/logger";
@@ -11,6 +15,11 @@ import { formatShortcut } from "../../core/shortcuts";
 import { closePaneWithWorktreeReview } from "../../core/worktree";
 import { toggleBrainstorm } from "../../core/live-brainstorm";
 import { getTerminal } from "../../core/terminal-registry";
+import {
+  isTerminalsViewShown,
+  showTerminalsView,
+  toggleViewMode,
+} from "../../core/view-mode";
 import { isVoiceInputSupported, toggleVoiceInput } from "../../core/voice-input";
 import { msg } from "../../i18n";
 
@@ -29,14 +38,43 @@ const LAYOUT_ACTIONS: ToolbarCommand[] = [
   },
 ];
 
+const TOGGLE_VIEW_COMMAND = "__toggle_view__";
+
+/** Terminais ⇄ Bots: the toolbar's switch, from the keyboard. */
+const VIEW_ACTION: ToolbarCommand = {
+  id: "toggle-view",
+  get label() {
+    return msg.bots.viewSwitch.paletteLabel;
+  },
+  command: TOGGLE_VIEW_COMMAND,
+  shortcut: VIEW_SWITCH_SHORTCUT,
+  get description() {
+    return msg.bots.viewSwitch.paletteDescription;
+  },
+};
+
+/** Commands that make sense from the Bots view as they are. Every other one
+ * acts on a terminal, so it brings the terminals back on screen first. */
+const VIEW_NEUTRAL_COMMANDS = new Set([
+  TOGGLE_VIEW_COMMAND,
+  "__settings__",
+  "__export_diagnostic__",
+]);
+
 /** The palette's list: the toolbar's actions with the layout ones right
- * after "Fechar terminal", next to the other pane commands. */
+ * after "Fechar terminal", next to the other pane commands, and the view
+ * switch last. */
 function withLayoutActions(actions: ToolbarCommand[]): ToolbarCommand[] {
   const anchor = actions.findIndex((action) => action.command === "__close_pane__");
   if (anchor === -1) {
-    return [...actions, ...LAYOUT_ACTIONS];
+    return [...actions, ...LAYOUT_ACTIONS, VIEW_ACTION];
   }
-  return [...actions.slice(0, anchor + 1), ...LAYOUT_ACTIONS, ...actions.slice(anchor + 1)];
+  return [
+    ...actions.slice(0, anchor + 1),
+    ...LAYOUT_ACTIONS,
+    ...actions.slice(anchor + 1),
+    VIEW_ACTION,
+  ];
 }
 
 function getFocusable(container: HTMLElement): HTMLElement[] {
@@ -140,14 +178,21 @@ export function CommandPalette({
 
   const closePalette = useCallback(() => {
     onClose();
-    if (activePaneId) {
+    // From the Bots view the keyboard goes back where it was, not into a
+    // terminal parked off-screen.
+    if (activePaneId && isTerminalsViewShown()) {
       getTerminal(activePaneId)?.terminal.focus();
     }
   }, [activePaneId, onClose]);
 
   const runAction = useCallback(
     (command: string) => {
-      if (command === "__split_vertical__") {
+      if (!VIEW_NEUTRAL_COMMANDS.has(command)) {
+        showTerminalsView();
+      }
+      if (command === TOGGLE_VIEW_COMMAND) {
+        toggleViewMode();
+      } else if (command === "__split_vertical__") {
         splitActivePane("vertical");
       } else if (command === "__split_horizontal__") {
         splitActivePane("horizontal");

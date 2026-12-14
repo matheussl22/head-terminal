@@ -55,6 +55,8 @@ import { SecretService } from "./services/secret-service";
 import * as systemService from "./services/system-service";
 import { ensureAgentClis } from "./services/agent-cli-install-service";
 import { LiveBrainstormService } from "./services/live-brainstorm-service";
+import { AgentProcessLauncher } from "./services/bots/agent-process";
+import { BotOrchestrator } from "./services/bots/bot-orchestrator";
 import { VoiceService } from "./services/voice-service";
 import { RemoteBridge } from "./services/remote-bridge";
 import { RemoteChatFeed } from "./services/remote/remote-chat";
@@ -384,6 +386,15 @@ async function createServices(): Promise<{
   const git = createGitService();
   const voice = new VoiceService({ secrets });
   const live = new LiveBrainstormService({ secrets, homeDir: systemService.getHome() });
+  const bots = new BotOrchestrator({
+    userDataPath,
+    homeDir: systemService.getHome(),
+    launcher: new AgentProcessLauncher({ homeDir: systemService.getHome() }),
+    openPath: (target) => shell.openPath(target),
+    revealPath: (target) => shell.showItemInFolder(target),
+    log: (event, meta) =>
+      diagnostics.appendEvent(JSON.stringify({ ts: new Date().toISOString(), event, ...meta })),
+  });
   const mcp = new McpService();
   const home = () => systemService.getHome();
   const usage = new UsageService({
@@ -517,6 +528,7 @@ async function createServices(): Promise<{
     secrets,
     voice,
     live,
+    bots,
     mcp,
     usage,
     sessions: {
@@ -580,6 +592,7 @@ async function createServices(): Promise<{
         await Promise.all([
           voice.dispose(),
           live.dispose(),
+          bots.dispose(),
           diagnostics.flush(),
           workspace.flush(),
           secrets.flush(),
@@ -666,8 +679,8 @@ function isSafeExternalUrl(rawUrl: string): boolean {
 function installContentSecurityPolicy(): void {
   const isDevelopment = Boolean(MAIN_WINDOW_VITE_DEV_SERVER_URL);
   const policy = isDevelopment
-    ? "default-src 'self' http://localhost:*; script-src 'self' 'unsafe-inline' http://localhost:*; style-src 'self' 'unsafe-inline' http://localhost:*; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' http://localhost:* ws://localhost:*; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"
-    : "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'";
+    ? "default-src 'self' http://localhost:*; script-src 'self' 'unsafe-inline' http://localhost:*; style-src 'self' 'unsafe-inline' http://localhost:*; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' http://localhost:* ws://localhost:*; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"
+    : "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'";
 
   session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
     callback({

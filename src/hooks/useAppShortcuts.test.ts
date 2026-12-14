@@ -7,6 +7,8 @@ import { resetNotificationsForTests } from "../core/notifications";
 import { setCachedPlatformInfoForTests } from "../core/platform-info";
 import { collectPaneIds } from "../core/session-layout";
 import { createEmptySession, useSessionStore } from "../core/session-manager";
+import { registerComposerVoiceToggle } from "../core/bots-voice";
+import { useViewModeStore } from "../core/view-mode";
 import type { LayoutNode } from "../types/session";
 import { useActivityNotifications, useKeyboardShortcuts } from "./useAppShortcuts";
 
@@ -49,6 +51,7 @@ describe("useActivityNotifications", () => {
     vi.spyOn(document, "hasFocus").mockImplementation(() => windowFocused);
     resetNotificationsForTests();
     useSessionStore.setState(useSessionStore.getInitialState(), true);
+    useViewModeStore.setState({ mode: "terminals" });
 
     const created = createEmptySession({ id: "s", title: "api", cwd: "/tmp", agentProfileId: "claude" });
     useSessionStore.getState().addSession(created);
@@ -168,6 +171,29 @@ describe("useActivityNotifications", () => {
     expect(state.minimizedPanes[second]).toBeUndefined();
   });
 
+  it("brings the terminals back when a notification is clicked from the Bots view", () => {
+    useViewModeStore.setState({ mode: "bots" });
+    act(() => activate?.({ sessionId: "s", paneId: second }));
+    expect(useViewModeStore.getState().mode).toBe("terminals");
+
+    useViewModeStore.setState({ mode: "bots" });
+    act(() => activate?.({ sessionId: "s", paneId: "gone" }));
+    expect(useViewModeStore.getState().mode).toBe("terminals");
+  });
+
+  it("keeps the focused pane's finished turn as news while the Bots view hides it", () => {
+    const { activePaneId } = useSessionStore.getState();
+    useViewModeStore.setState({ mode: "bots" });
+
+    finishTurn(activePaneId!);
+    comeBackToWindow();
+    act(() => {
+      vi.advanceTimersByTime(1_000);
+    });
+
+    expect(useSessionStore.getState().paneRuntime[activePaneId!].doneAt).toBeTypeOf("number");
+  });
+
   it("falls back to the session when the notification names no pane of it", () => {
     useSessionStore.getState().addSession(
       createEmptySession({ id: "other", title: "web", cwd: "/tmp", agentProfileId: "claude" }),
@@ -246,6 +272,7 @@ describe("useKeyboardShortcuts", () => {
     };
     setCachedPlatformInfoForTests({ platform: "win32", arch: "x64", homeDir: "C:\\Users\\x" });
     useSessionStore.setState(useSessionStore.getInitialState(), true);
+    useViewModeStore.setState({ mode: "terminals" });
 
     const created = createEmptySession({ id: "s", title: "api", cwd: "/tmp", agentProfileId: "claude" });
     useSessionStore.getState().addSession(created);
@@ -358,5 +385,39 @@ describe("useKeyboardShortcuts", () => {
     expect(redo.defaultPrevented).toBe(false);
     expect(useSessionStore.getState().maximizedPaneIds.s).toBeUndefined();
     expect(collectPaneIds(layout())).toHaveLength(2);
+  });
+
+  it("switches Terminais/Bots with Ctrl+Shift+B, from a pane or a text field", () => {
+    const fromPane = press(terminal, { key: "B", ctrlKey: true, shiftKey: true });
+    expect(fromPane.defaultPrevented).toBe(true);
+    expect(useViewModeStore.getState().mode).toBe("bots");
+
+    press(field, { key: "b", ctrlKey: true, shiftKey: true });
+    expect(useViewModeStore.getState().mode).toBe("terminals");
+  });
+
+  it("dictates into the bots chat with F9 while the Bots view is in front", () => {
+    const toggle = vi.fn();
+    const unregister = registerComposerVoiceToggle(toggle);
+    useViewModeStore.setState({ mode: "bots" });
+
+    const f9 = press(document.body, { key: "F9" });
+
+    expect(f9.defaultPrevented).toBe(true);
+    expect(toggle).toHaveBeenCalledTimes(1);
+    unregister();
+  });
+
+  it("leaves the parked terminals alone while the Bots view is in front", async () => {
+    useViewModeStore.setState({ mode: "bots" });
+
+    const close = press(document.body, { key: "W", ctrlKey: true, shiftKey: true });
+    press(document.body, { key: "\\", ctrlKey: true });
+    press(document.body, { key: "Z", ctrlKey: true, shiftKey: true });
+    await act(async () => undefined);
+
+    expect(close.defaultPrevented).toBe(false);
+    expect(collectPaneIds(layout())).toEqual([first, second]);
+    expect(useSessionStore.getState().maximizedPaneIds.s).toBeUndefined();
   });
 });

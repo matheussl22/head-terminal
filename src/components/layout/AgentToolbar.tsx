@@ -9,6 +9,7 @@ import {
   useTerminalStatusCounts,
 } from "../ui/StatusDot";
 import { Tooltip } from "../ui/Tooltip";
+import { ViewSwitch } from "./ViewSwitch";
 
 interface AgentToolbarProps {
   onOpenCommandPalette: () => void;
@@ -72,6 +73,8 @@ export function AgentToolbar({
           </span>
         )}
       </div>
+
+      <ViewSwitch />
 
       <div className="agent-toolbar__actions">
         <Tooltip content={msg.app.toolbar.commandPaletteHint(COMMAND_PALETTE_SHORTCUT)} below>
