@@ -8,6 +8,7 @@ import { setCachedPlatformInfoForTests } from "../core/platform-info";
 import { collectPaneIds } from "../core/session-layout";
 import { createEmptySession, useSessionStore } from "../core/session-manager";
 import { registerComposerVoiceToggle } from "../core/bots-voice";
+import { usePreviewStore } from "../core/preview-store";
 import { useViewModeStore } from "../core/view-mode";
 import type { LayoutNode } from "../types/session";
 import { useActivityNotifications, useKeyboardShortcuts } from "./useAppShortcuts";
@@ -394,6 +395,22 @@ describe("useKeyboardShortcuts", () => {
 
     press(field, { key: "b", ctrlKey: true, shiftKey: true });
     expect(useViewModeStore.getState().mode).toBe("terminals");
+  });
+
+  it("shows and hides the viewer with Ctrl+Shift+E, from a pane or the Bots view", () => {
+    usePreviewStore.setState({ open: false });
+    const fromPane = press(terminal, { key: "E", ctrlKey: true, shiftKey: true });
+    expect(fromPane.defaultPrevented).toBe(true);
+    expect(usePreviewStore.getState().open).toBe(true);
+
+    useViewModeStore.setState({ mode: "bots" });
+    press(document.body, { key: "e", ctrlKey: true, shiftKey: true });
+    expect(usePreviewStore.getState().open).toBe(false);
+
+    // Ctrl+Shift+V stays the terminal's paste.
+    const paste = press(terminal, { key: "V", ctrlKey: true, shiftKey: true });
+    expect(paste.defaultPrevented).toBe(false);
+    expect(usePreviewStore.getState().open).toBe(false);
   });
 
   it("dictates into the bots chat with F9 while the Bots view is in front", () => {

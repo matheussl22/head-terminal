@@ -9,6 +9,7 @@ import {
   dialog,
   Menu,
   net,
+  protocol,
   safeStorage,
   session,
   shell,
@@ -57,6 +58,8 @@ import { ensureAgentClis } from "./services/agent-cli-install-service";
 import { LiveBrainstormService } from "./services/live-brainstorm-service";
 import { AgentProcessLauncher } from "./services/bots/agent-process";
 import { BotOrchestrator } from "./services/bots/bot-orchestrator";
+import { PreviewService } from "./services/preview/preview-service";
+import { PREVIEW_PARTITION, PREVIEW_SCHEME } from "../src/types/preview";
 import { VoiceService } from "./services/voice-service";
 import { RemoteBridge } from "./services/remote-bridge";
 import { RemoteChatFeed } from "./services/remote/remote-chat";
@@ -73,6 +76,16 @@ function parseWindowsBuildNumber(osRelease: string): number | undefined {
 }
 
 const RUN_ID = randomUUID().replaceAll("-", "");
+
+// The viewer's local files (electron/services/preview/preview-service.ts).
+// Privileged before the app is ready, as Electron requires: `fetch` and the
+// media elements stream from it, and the three.js loaders read it with CORS.
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: PREVIEW_SCHEME,
+    privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true },
+  },
+]);
 
 /**
  * The UI language: the one picked in Settings, or — on "auto" — the
@@ -386,12 +399,25 @@ async function createServices(): Promise<{
   const git = createGitService();
   const voice = new VoiceService({ secrets });
   const live = new LiveBrainstormService({ secrets, homeDir: systemService.getHome() });
+  const preview = new PreviewService({
+    userDataPath,
+    capturePage: async (id) => {
+      const contents = webContents.fromId(id);
+      // Only the viewer's own browser tabs: never the app's window.
+      if (!contents || contents.isDestroyed() || contents.getType() !== "webview") return null;
+      return (await contents.capturePage()).toPNG();
+    },
+    openExternal: (url) => shell.openExternal(url),
+  });
+  protocol.handle(PREVIEW_SCHEME, (request) => preview.handle(request));
+  installPreviewBrowserGuards(preview);
   const bots = new BotOrchestrator({
     userDataPath,
     homeDir: systemService.getHome(),
     launcher: new AgentProcessLauncher({ homeDir: systemService.getHome() }),
     openPath: (target) => shell.openPath(target),
     revealPath: (target) => shell.showItemInFolder(target),
+    preview,
     log: (event, meta) =>
       diagnostics.appendEvent(JSON.stringify({ ts: new Date().toISOString(), event, ...meta })),
   });
@@ -529,6 +555,7 @@ async function createServices(): Promise<{
     voice,
     live,
     bots,
+    preview,
     mcp,
     usage,
     sessions: {
@@ -619,6 +646,9 @@ function createMainWindow(): BrowserWindow {
       nodeIntegration: false,
       sandbox: true,
       webSecurity: true,
+      // The viewer's embedded browser. Every <webview> is locked down when it
+      // attaches (hardenWebview): no preload, no Node, its own partition.
+      webviewTag: true,
       // The preload reads it synchronously, so the renderer's modules load
       // already knowing which language their label tables are in.
       additionalArguments: [`${LOCALE_ARGUMENT}${locale}`],
@@ -653,7 +683,7 @@ function createMainWindow(): BrowserWindow {
   window.webContents.on("will-navigate", (event, url) => {
     if (url !== window.webContents.getURL()) event.preventDefault();
   });
-  window.webContents.on("will-attach-webview", (event) => event.preventDefault());
+  window.webContents.on("will-attach-webview", hardenWebview);
   return window;
 }
 
@@ -665,6 +695,48 @@ function loadRenderer(window: BrowserWindow): void {
       path.join(__dirname, `../renderer/${MAIN_WINDOW_VITE_NAME}/index.html`),
     );
   }
+}
+
+/**
+ * A viewer tab may only be a plain web page: no preload of the app's, no
+ * Node, sandboxed, in the viewer's own partition (no access to the app's
+ * session, storage or `ht-preview:` files), and only http(s).
+ */
+function hardenWebview(
+  event: Electron.Event,
+  webPreferences: Electron.WebPreferences,
+  params: Record<string, string>,
+): void {
+  delete webPreferences.preload;
+  webPreferences.nodeIntegration = false;
+  webPreferences.nodeIntegrationInSubFrames = false;
+  webPreferences.contextIsolation = true;
+  webPreferences.sandbox = true;
+  webPreferences.webSecurity = true;
+  webPreferences.allowRunningInsecureContent = false;
+  params.partition = PREVIEW_PARTITION;
+  const src = params.src ?? "";
+  if (src && src !== "about:blank" && !/^https?:\/\//iu.test(src)) event.preventDefault();
+}
+
+/** Inside a viewer tab: links that open a window become tabs, navigation
+ * stays on http(s), and the partition grants nothing but fullscreen and
+ * writing the clipboard. */
+function installPreviewBrowserGuards(preview: PreviewService): void {
+  app.on("web-contents-created", (_event, contents) => {
+    if (contents.getType() !== "webview") return;
+    contents.setWindowOpenHandler(({ url }) => {
+      if (/^https?:\/\//iu.test(url)) preview.notifyNewWindow({ url, fromWebContentsId: contents.id });
+      return { action: "deny" };
+    });
+    contents.on("will-navigate", (navigation, url) => {
+      if (!/^https?:\/\//iu.test(url) && url !== "about:blank") navigation.preventDefault();
+    });
+  });
+  const browserSession = session.fromPartition(PREVIEW_PARTITION);
+  const allowed = new Set(["fullscreen", "clipboard-sanitized-write"]);
+  browserSession.setPermissionRequestHandler((_contents, permission, callback) => callback(allowed.has(permission)));
+  browserSession.setPermissionCheckHandler((_contents, permission) => allowed.has(permission));
 }
 
 function isSafeExternalUrl(rawUrl: string): boolean {
@@ -679,8 +751,8 @@ function isSafeExternalUrl(rawUrl: string): boolean {
 function installContentSecurityPolicy(): void {
   const isDevelopment = Boolean(MAIN_WINDOW_VITE_DEV_SERVER_URL);
   const policy = isDevelopment
-    ? "default-src 'self' http://localhost:*; script-src 'self' 'unsafe-inline' http://localhost:*; style-src 'self' 'unsafe-inline' http://localhost:*; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' http://localhost:* ws://localhost:*; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"
-    : "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'";
+    ? "default-src 'self' http://localhost:*; script-src 'self' 'unsafe-inline' http://localhost:*; style-src 'self' 'unsafe-inline' http://localhost:*; img-src 'self' data: blob: ht-preview:; media-src 'self' data: blob: ht-preview:; font-src 'self' data:; connect-src 'self' http://localhost:* ws://localhost:* ht-preview: blob: data:; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"
+    : "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: ht-preview:; media-src 'self' data: blob: ht-preview:; font-src 'self' data:; connect-src 'self' ht-preview: blob: data:; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'";
 
   session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
     callback({

@@ -10,7 +10,7 @@ import {
   type RefObject,
 } from "react";
 
-import { VOICE_SHORTCUT } from "../../config/toolbar";
+import { PREVIEW_SHORTCUT, VOICE_SHORTCUT } from "../../config/toolbar";
 import { openLoginTerminal } from "../../core/bots-login";
 import {
   botsErrorMessage,
@@ -22,6 +22,8 @@ import {
   useBotsStore,
 } from "../../core/bots-store";
 import { confirmInApp } from "../../core/confirm-dialog";
+import { usePreviewStore } from "../../core/preview-store";
+import { formatShortcut } from "../../core/shortcuts";
 import { msg } from "../../i18n";
 import { useLocale } from "../../i18n/react";
 import {
@@ -35,11 +37,13 @@ import {
 import {
   IconChevronRight,
   IconFolder,
+  IconGallery,
   IconMic,
   IconNewConversation,
   IconSend,
   IconSettings,
   IconStop,
+  IconViewer,
   IconWarning,
 } from "../ui/Icons";
 import { botAccountLabel, needsCodexLogin, type ClaudeProfileRef } from "./bot-accounts";
@@ -161,6 +165,38 @@ function LoginActions({
       </div>
       {error && <p className="bot-login__error">{error}</p>}
     </div>
+  );
+}
+
+/** The viewer beside the chat: "Arquivos" opens the project's files in it,
+ * "Visualizador" shows or hides it — the toolbar's button, where the eyes
+ * already are. */
+function ViewerButtons() {
+  const open = usePreviewStore((store) => store.open);
+  return (
+    <>
+      <button
+        type="button"
+        className="bots-button bots-button--ghost"
+        data-testid="bot-preview-gallery"
+        title={msg.preview.bots.galleryHint}
+        onClick={() => usePreviewStore.getState().openGallery()}
+      >
+        <IconGallery size={13} />
+        <span className="bots-button__label">{msg.preview.bots.gallery}</span>
+      </button>
+      <button
+        type="button"
+        className={`bots-button bots-button--ghost${open ? " bots-button--on" : ""}`}
+        data-testid="bot-preview-toggle"
+        title={msg.preview.bots.toggleHint(formatShortcut(PREVIEW_SHORTCUT))}
+        aria-pressed={open}
+        onClick={() => usePreviewStore.getState().toggle()}
+      >
+        <IconViewer size={13} />
+        <span className="bots-button__label">{msg.preview.bots.toggle}</span>
+      </button>
+    </>
   );
 }
 
@@ -672,6 +708,7 @@ export function BotChat({
             <IconSettings size={13} />
             <span className="bots-button__label">{msg.bots.view.configure}</span>
           </button>
+          <ViewerButtons />
         </div>
       </header>
       {headerError && <div className="bot-chat__banner">{headerError}</div>}

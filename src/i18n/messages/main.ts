@@ -125,6 +125,7 @@ const ptBR = {
       checkingTeam: "consultando o time",
       buildingTeam: (bot: string | null) => (bot ? `montando o bot ${bot}` : "montando o time"),
       mcpTool: (tool: string, server: string) => `usando ${tool} (${server})`,
+      capturing: "tirando print do visualizador",
     },
     botUpdated: (master: string, bot: string, setup: string) => `${master} ajustou o bot ${bot} (${setup}).`,
     defaultModel: "modelo padrão",
@@ -170,6 +171,7 @@ const ptBR = {
       saved: (file: string) => `salvo em ${file}`,
       copiedImage: (file: string) => `imagem copiada para ${file}`,
       subagent: (description: string) => `subagente: ${description}`,
+      openingPreview: "abrindo no visualizador",
     },
   },
 };
@@ -293,6 +295,7 @@ const en: typeof ptBR = {
       checkingTeam: "checking the team",
       buildingTeam: (bot: string | null) => (bot ? `setting up the bot ${bot}` : "setting up the team"),
       mcpTool: (tool: string, server: string) => `using ${tool} (${server})`,
+      capturing: "capturing the viewer",
     },
     botUpdated: (master: string, bot: string, setup: string) => `${master} adjusted the bot ${bot} (${setup}).`,
     defaultModel: "default model",
@@ -338,6 +341,7 @@ const en: typeof ptBR = {
       saved: (file: string) => `saved to ${file}`,
       copiedImage: (file: string) => `image copied to ${file}`,
       subagent: (description: string) => `subagent: ${description}`,
+      openingPreview: "opening in the viewer",
     },
   },
 };

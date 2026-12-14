@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { sendAgentCommand } from "../../actions/sendAgentCommand";
 import {
   PALETTE_ACTIONS,
+  PREVIEW_SHORTCUT,
   VIEW_SWITCH_SHORTCUT,
   type ToolbarCommand,
 } from "../../config/toolbar";
@@ -10,6 +11,7 @@ import { exportDiagnosticBundle } from "../../core/export-diagnostic";
 import { runGhostGlyphDiagnostic } from "../../core/ghost-glyph-diagnostic";
 import { logError } from "../../core/logger";
 import { toggleActivePaneMinimized } from "../../core/pane-minimize";
+import { usePreviewStore } from "../../core/preview-store";
 import { useSessionStore } from "../../core/session-manager";
 import { formatShortcut } from "../../core/shortcuts";
 import { closePaneWithWorktreeReview } from "../../core/worktree";
@@ -53,27 +55,58 @@ const VIEW_ACTION: ToolbarCommand = {
   },
 };
 
+const OPEN_PREVIEW_COMMAND = "__open_preview__";
+const NEW_BROWSER_TAB_COMMAND = "__new_browser_tab__";
+
+/** The viewer dock, beside both views. */
+const PREVIEW_ACTIONS: ToolbarCommand[] = [
+  {
+    id: "open-preview",
+    get label() {
+      return msg.preview.palette.open;
+    },
+    command: OPEN_PREVIEW_COMMAND,
+    shortcut: PREVIEW_SHORTCUT,
+    get description() {
+      return msg.preview.palette.openDescription;
+    },
+  },
+  {
+    id: "new-browser-tab",
+    get label() {
+      return msg.preview.palette.newTab;
+    },
+    command: NEW_BROWSER_TAB_COMMAND,
+    get description() {
+      return msg.preview.palette.newTabDescription;
+    },
+  },
+];
+
 /** Commands that make sense from the Bots view as they are. Every other one
  * acts on a terminal, so it brings the terminals back on screen first. */
 const VIEW_NEUTRAL_COMMANDS = new Set([
   TOGGLE_VIEW_COMMAND,
+  OPEN_PREVIEW_COMMAND,
+  NEW_BROWSER_TAB_COMMAND,
   "__settings__",
   "__export_diagnostic__",
 ]);
 
 /** The palette's list: the toolbar's actions with the layout ones right
- * after "Fechar terminal", next to the other pane commands, and the view
- * switch last. */
+ * after "Fechar terminal", next to the other pane commands, then the view
+ * switch and the viewer last. */
 function withLayoutActions(actions: ToolbarCommand[]): ToolbarCommand[] {
   const anchor = actions.findIndex((action) => action.command === "__close_pane__");
   if (anchor === -1) {
-    return [...actions, ...LAYOUT_ACTIONS, VIEW_ACTION];
+    return [...actions, ...LAYOUT_ACTIONS, VIEW_ACTION, ...PREVIEW_ACTIONS];
   }
   return [
     ...actions.slice(0, anchor + 1),
     ...LAYOUT_ACTIONS,
     ...actions.slice(anchor + 1),
     VIEW_ACTION,
+    ...PREVIEW_ACTIONS,
   ];
 }
 
@@ -192,6 +225,10 @@ export function CommandPalette({
       }
       if (command === TOGGLE_VIEW_COMMAND) {
         toggleViewMode();
+      } else if (command === OPEN_PREVIEW_COMMAND) {
+        usePreviewStore.getState().setOpen(true);
+      } else if (command === NEW_BROWSER_TAB_COMMAND) {
+        usePreviewStore.getState().newBrowserTab();
       } else if (command === "__split_vertical__") {
         splitActivePane("vertical");
       } else if (command === "__split_horizontal__") {

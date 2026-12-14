@@ -20,6 +20,7 @@ import {
   type TerminalKeyAction,
 } from "./terminal-keymap";
 import { isMacHost } from "./platform-info";
+import { openWebLink } from "./preview-bridge";
 import { splitShortcutDirection } from "./shortcuts";
 
 const SCROLLBACK = 5000;
@@ -87,7 +88,10 @@ export function createConfiguredTerminal(): ConfiguredTerminal {
     scrollback: SCROLLBACK,
   });
   const fitAddon = new FitAddon();
-  const webLinksAddon = new WebLinksAddon();
+  // A dev server's URL printed in a pane (`Local: http://localhost:5173/`)
+  // opens in the viewer dock, beside the terminal; any other link in the
+  // system browser.
+  const webLinksAddon = new WebLinksAddon((_event, uri) => openWebLink(uri));
   const searchAddon = new SearchAddon();
 
   terminal.loadAddon(fitAddon);

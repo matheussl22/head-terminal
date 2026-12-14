@@ -16,6 +16,7 @@ import type {
   RemoteStatus,
 } from "../src/types/remote";
 import type { BotsEvent } from "../src/types/bots";
+import type { PreviewOpenRequest } from "../src/types/preview";
 
 type Delivery = (payload: unknown) => void;
 
@@ -250,6 +251,16 @@ const api: HeadTerminalApi = {
     openPath: (path) => ipcRenderer.invoke(IPC_CHANNELS.bots.openPath, path),
     revealPath: (path) => ipcRenderer.invoke(IPC_CHANNELS.bots.revealPath, path),
     onEvent: (callback) => subscribe<BotsEvent>(IPC_CHANNELS.bots.event, callback),
+  },
+  preview: {
+    grantFile: (path) => ipcRenderer.invoke(IPC_CHANNELS.preview.grantFile, path),
+    reportWebviews: (webviews) => ipcRenderer.send(IPC_CHANNELS.preview.reportWebviews, webviews),
+    capture: (webContentsId) => ipcRenderer.invoke(IPC_CHANNELS.preview.capture, webContentsId),
+    openExternal: (url) => ipcRenderer.invoke(IPC_CHANNELS.preview.openExternal, url),
+    onOpenRequest: (callback) =>
+      subscribe<PreviewOpenRequest>(IPC_CHANNELS.preview.openRequest, callback),
+    onNewWindow: (callback) =>
+      subscribe<{ url: string; fromWebContentsId: number }>(IPC_CHANNELS.preview.newWindow, callback),
   },
   remote: {
     getStatus: () => ipcRenderer.invoke(IPC_CHANNELS.remote.getStatus),

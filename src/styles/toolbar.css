@@ -167,6 +167,20 @@
   border-color: var(--border-default);
 }
 
+/* A panel the button shows is open (the viewer dock): the accent, quietly. */
+.agent-toolbar__button--on,
+.agent-toolbar__button--ghost.agent-toolbar__button--on {
+  border-color: var(--accent-muted);
+  background: var(--accent-subtle);
+  color: var(--accent);
+}
+
+.agent-toolbar__button--ghost.agent-toolbar__button--on:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--accent-subtle);
+  color: var(--accent);
+}
+
 .agent-toolbar__button--icon {
   width: 30px;
   padding: 0;

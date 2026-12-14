@@ -1,6 +1,16 @@
-import { memo, useMemo, type ReactNode } from "react";
+import { memo, useMemo, type MouseEvent, type ReactNode } from "react";
 
+import { isLocalUrl, openPreview } from "../../core/preview-store";
 import { parseMarkdown, type MdBlock, type MdInline } from "./markdown-parse";
+
+/** A page on this machine (the game's dev server a bot just started) opens
+ * in the viewer dock, beside the chat, instead of the system browser. */
+function onLinkClick(event: MouseEvent<HTMLAnchorElement>, href: string): void {
+  if (isLocalUrl(href)) {
+    event.preventDefault();
+    openPreview({ kind: "url", url: href });
+  }
+}
 
 function renderInline(nodes: MdInline[], keyPrefix: string): ReactNode[] {
   return nodes.map((node, index) => {
@@ -20,9 +30,17 @@ function renderInline(nodes: MdInline[], keyPrefix: string): ReactNode[] {
         return <em key={key}>{renderInline(node.children, key)}</em>;
       case "link":
         // target=_blank: main's window-open handler hands http(s) to the
-        // system browser and denies the in-app window.
+        // system browser and denies the in-app window — except a local page,
+        // which the click sends to the viewer.
         return (
-          <a key={key} href={node.href} target="_blank" rel="noreferrer" className="bot-md__link">
+          <a
+            key={key}
+            href={node.href}
+            target="_blank"
+            rel="noreferrer"
+            className="bot-md__link"
+            onClick={(event) => onLinkClick(event, node.href)}
+          >
             {renderInline(node.children, key)}
           </a>
         );

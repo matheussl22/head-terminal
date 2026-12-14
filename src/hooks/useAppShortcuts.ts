@@ -17,7 +17,13 @@ import {
   sessionNotification,
 } from "../core/notifications";
 import { revealPane, toggleActivePaneMinimized } from "../core/pane-minimize";
-import { hasPrimaryModifier, splitShortcutDirection } from "../core/shortcuts";
+import { PREVIEW_SHORTCUT } from "../config/toolbar";
+import { usePreviewStore } from "../core/preview-store";
+import {
+  hasPrimaryModifier,
+  matchesShortcut,
+  splitShortcutDirection,
+} from "../core/shortcuts";
 import { DEFAULT_FONT_SIZE, applyFontSize } from "../core/terminal-font-size";
 import { loadFontSize } from "../core/ui-preferences";
 import {
@@ -242,6 +248,13 @@ export function useKeyboardShortcuts(options: {
       if (mod && event.shiftKey && !event.altKey && event.key.toLowerCase() === "b") {
         event.preventDefault();
         toggleViewMode();
+        return;
+      }
+
+      // The viewer dock sits beside both views: from anywhere too.
+      if (matchesShortcut(event, PREVIEW_SHORTCUT)) {
+        event.preventDefault();
+        usePreviewStore.getState().toggle();
         return;
       }
 
