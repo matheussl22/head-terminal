@@ -60,6 +60,9 @@ export interface PaneRuntime {
   /** What it is blocked on, when the agent said so (e.g. the tool name of a
    * permission request: "Bash", "Write"). Display only. */
   blockedDetail?: string;
+  /** What exactly it is blocked on, when the agent said so: the question,
+   * the command, the file. Display only (notifications). */
+  blockedText?: string;
   /** The agent finished a turn while nobody was looking at this pane (other
    * session, other pane focused, window in the background, minimized). The
    * UI shows "Concluído" until the user looks at it — focuses the pane or
@@ -639,6 +642,7 @@ function resetPaneRuntime(
       // A fresh process owes nothing the previous one left pending.
       blockedReason: undefined,
       blockedDetail: undefined,
+      blockedText: undefined,
       doneAt: undefined,
       agentExitCode: undefined,
       runningAgent: undefined,
@@ -2056,6 +2060,7 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
       const current = state.paneRuntime[paneId] ?? createPaneRuntime();
       const blockedReason = activity === "waiting_input" ? blocked?.reason : undefined;
       const blockedDetail = activity === "waiting_input" ? blocked?.detail : undefined;
+      const blockedText = activity === "waiting_input" ? blocked?.text : undefined;
       const agentExitCode =
         activity === "agent_fallback"
           ? (options?.agentExitCode ?? current.agentExitCode)
@@ -2065,6 +2070,7 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
         !activityChanged &&
         current.blockedReason === blockedReason &&
         current.blockedDetail === blockedDetail &&
+        current.blockedText === blockedText &&
         current.agentExitCode === agentExitCode
       ) {
         return state;
@@ -2092,6 +2098,7 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
             activitySince: activityChanged ? now : current.activitySince,
             blockedReason,
             blockedDetail,
+            blockedText,
             doneAt,
             agentExitCode,
           },

@@ -61,6 +61,7 @@ const electron = vi.hoisted(() => {
       isPackaged: false,
       getVersion: vi.fn(() => "0.1.0-test"),
       getPath: vi.fn(() => "/tmp/head-terminal-test"),
+      dock: { bounce: vi.fn() },
     },
     clipboard: {
       readText: vi.fn(() => "clipboard value"),
@@ -129,6 +130,9 @@ function fakeWindow(): FakeWindowHarness {
     on: vi.fn(),
     removeListener: vi.fn(),
     isMinimized: vi.fn(() => false),
+    isFocused: vi.fn(() => false),
+    isDestroyed: vi.fn(() => false),
+    flashFrame: vi.fn(),
     restore: vi.fn(),
     show: vi.fn(),
     focus: vi.fn(),
@@ -175,8 +179,9 @@ describe("Electron IPC contract", () => {
 
     expect(new Set(channels).size).toBe(channels.length);
     // 83 before the bots layer, which added 16 (src/types/bots.ts BotsApi),
-    // and the viewer 6 more (src/types/preview.ts PreviewApi).
-    expect(channels).toHaveLength(105);
+    // the viewer 6 more (src/types/preview.ts PreviewApi), and notifications
+    // and settings sync 12.
+    expect(channels).toHaveLength(117);
     expect(channels.every((channel) => /^[a-z][a-z-]*:[a-z][a-z-]*$/.test(channel))).toBe(true);
   });
 
@@ -201,6 +206,7 @@ describe("Electron IPC contract", () => {
       IPC_CHANNELS.remote.status,
       IPC_CHANNELS.remote.watch,
       IPC_CHANNELS.remote.command,
+      IPC_CHANNELS.settingsSync.status,
     ]);
     const expected = flattenChannels(IPC_CHANNELS).filter(
       (channel) => !mainToRendererOnly.has(channel),
@@ -462,6 +468,53 @@ describe("Electron IPC contract", () => {
     const plain = electron.Notification.instances[1];
     (plain.on.mock.calls.find(([name]) => name === "click")?.[1] as () => void)();
     expect(order).toEqual(["show", "focus"]);
+  });
+
+  it("asks for attention on the app icon only with the window in the background", async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    const setPlatform = (value: NodeJS.Platform) =>
+      Object.defineProperty(process, "platform", { ...platform, value });
+    const harness = fakeWindow();
+    const win = harness.window as unknown as Record<
+      "isFocused" | "flashFrame" | "on",
+      ReturnType<typeof vi.fn>
+    >;
+    const request = (mode: unknown) =>
+      invoke(IPC_CHANNELS.notifications.requestAttention, harness.trustedEvent, mode);
+    vi.useFakeTimers();
+    try {
+      registerIpc({ window: harness.window });
+
+      setPlatform("darwin");
+      await request("once");
+      await request("until-focus");
+      expect(electron.app.dock.bounce.mock.calls).toEqual([["informational"], ["critical"]]);
+
+      win.isFocused.mockReturnValue(true);
+      await request("until-focus");
+      expect(electron.app.dock.bounce).toHaveBeenCalledTimes(2);
+      win.isFocused.mockReturnValue(false);
+
+      // Elsewhere the taskbar button flashes: briefly for "once", until the
+      // window is focused otherwise.
+      setPlatform("win32");
+      await request("once");
+      expect(win.flashFrame).toHaveBeenLastCalledWith(true);
+      vi.advanceTimersByTime(3_000);
+      expect(win.flashFrame).toHaveBeenLastCalledWith(false);
+
+      await request("until-focus");
+      vi.advanceTimersByTime(60_000);
+      expect(win.flashFrame).toHaveBeenLastCalledWith(true);
+      const onFocus = win.on.mock.calls.find(([name]) => name === "focus")?.[1] as () => void;
+      onFocus();
+      expect(win.flashFrame).toHaveBeenLastCalledWith(false);
+
+      expect(() => request("forever")).toThrow(TypeError);
+    } finally {
+      Object.defineProperty(process, "platform", platform);
+      vi.useRealTimers();
+    }
   });
 
   it("accepts a PowerShell pane with the fixed switch set and an encoded script", async () => {

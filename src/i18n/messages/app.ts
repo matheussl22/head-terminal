@@ -23,13 +23,15 @@ const ptBR = {
   toolbar: {
     waiting: (count: number) => `${count} aguardando`,
     waitingHint: (count: number) =>
-      `${count} ${count === 1 ? "terminal espera" : "terminais esperam"} sua resposta — clique para ir ao primeiro`,
+      `${count} ${count === 1 ? "terminal espera" : "terminais esperam"} sua resposta — clique para escolher qual`,
     done: (count: number) => `${count} ${count === 1 ? "concluído" : "concluídos"}`,
     doneHint: (count: number) =>
-      `${count} ${count === 1 ? "terminal terminou" : "terminais terminaram"} enquanto você não estava olhando — clique para ir ao primeiro`,
+      `${count} ${count === 1 ? "terminal terminou" : "terminais terminaram"} enquanto você não estava olhando — clique para escolher qual`,
     working: (count: number) => `${count} executando`,
     workingHint: (count: number) =>
-      `${count} ${count === 1 ? "terminal executando" : "terminais executando"}`,
+      count === 1
+        ? "1 terminal executando — clique para ir até ele"
+        : `${count} terminais executando — clique para escolher qual`,
     commandPaletteHint: (shortcut: string) => `Paleta de comandos (${shortcut})`,
     commandPalette: "Paleta de comandos",
     commands: "Comandos",
@@ -130,14 +132,17 @@ const en: typeof ptBR = {
     waitingHint: (count) =>
       count === 1
         ? "1 terminal is waiting for your answer — click to go to it"
-        : `${count} terminals are waiting for your answer — click to go to the first`,
+        : `${count} terminals are waiting for your answer — click to choose one`,
     done: (count) => `${count} done`,
     doneHint: (count) =>
       count === 1
         ? "1 terminal finished while you weren't looking — click to go to it"
-        : `${count} terminals finished while you weren't looking — click to go to the first`,
+        : `${count} terminals finished while you weren't looking — click to choose one`,
     working: (count) => `${count} running`,
-    workingHint: (count) => (count === 1 ? "1 terminal running" : `${count} terminals running`),
+    workingHint: (count) =>
+      count === 1
+        ? "1 terminal running — click to go to it"
+        : `${count} terminals running — click to choose one`,
     commandPaletteHint: (shortcut) => `Command palette (${shortcut})`,
     commandPalette: "Command palette",
     commands: "Commands",

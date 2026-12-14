@@ -46,6 +46,19 @@ const ptBR = {
   remote: {
     windowClosed: "A janela do Head Terminal não está aberta no computador.",
   },
+  settingsSync: {
+    invalidUrl: "Endereço de repositório inválido",
+    invalidBranch: "Nome de branch inválido",
+    invalidInterval: "Intervalo de sincronização inválido",
+    outsideRoots: (paths: string) =>
+      `O repositório tem arquivos fora das pastas sincronizadas (${paths}). Use um repositório vazio ou um criado pelo Head Terminal.`,
+    historyReplaced:
+      "O histórico do repositório foi substituído. Desconecte e conecte de novo para escolher qual lado vale.",
+    busy: "Arquivos mudaram durante a sincronização. Ela tenta de novo na próxima vez.",
+    notARepository: "Essa pasta não é um repositório git.",
+    noOrigin:
+      "Esse repositório não tem um remoto origin. Escolha um clone que tenha, ou um repositório bare.",
+  },
   voice: {
     alreadyRecording: "Já existe uma gravação em andamento.",
     startFailed: (detail: string) => `Não foi possível iniciar a gravação: ${detail}`,
@@ -217,6 +230,18 @@ const en: typeof ptBR = {
   },
   remote: {
     windowClosed: "The Head Terminal window is not open on the computer.",
+  },
+  settingsSync: {
+    invalidUrl: "Invalid repository address",
+    invalidBranch: "Invalid branch name",
+    invalidInterval: "Invalid sync interval",
+    outsideRoots: (paths: string) =>
+      `The repository has files outside the synced folders (${paths}). Use an empty repository or one Head Terminal created.`,
+    historyReplaced:
+      "The repository's history was replaced. Disconnect and connect again to choose which side wins.",
+    busy: "Files changed during the sync. It tries again next time.",
+    notARepository: "That folder is not a git repository.",
+    noOrigin: "That repository has no origin remote. Pick a clone that has one, or a bare repository.",
   },
   voice: {
     alreadyRecording: "A recording is already in progress.",

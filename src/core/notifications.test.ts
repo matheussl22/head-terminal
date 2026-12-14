@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { PaneStatusRuntime } from "./activity-display";
 import {
+  ensureNotificationPermission,
   notifyPaneDone,
   notifySessionStatus,
   paneDoneNotifications,
@@ -12,6 +13,16 @@ import {
 
 vi.mock("./logger", () => ({ logError: vi.fn() }));
 
+const requestAttention = vi.fn(() => Promise.resolve());
+
+/** Notification settings as localStorage holds them (node has none). */
+function stubPreferences(values: Record<string, string> = {}): void {
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => values[key] ?? null,
+    setItem: vi.fn(),
+  });
+}
+
 function pane(
   activity: PaneStatusRuntime["activity"],
   extra: Partial<PaneStatusRuntime> = {},
@@ -20,19 +31,57 @@ function pane(
 }
 
 describe("sessionNotification", () => {
-  it("says what a blocked session waits for", () => {
+  it("says who waits and for what", () => {
     expect(
       sessionNotification("api", ["a", "b"], {
         a: pane("working"),
         b: pane("waiting_input", { blockedReason: "approval", blockedDetail: "Bash" }),
       }),
-    ).toEqual({ tone: "waiting", body: "api: pede aprovação (Bash)", paneId: "b" });
+    ).toEqual({ tone: "waiting", title: "api", body: "Pede aprovação (Bash)", paneId: "b" });
     expect(
       sessionNotification("api", ["a"], { a: pane("waiting_input", { blockedReason: "question" }) }),
-    ).toEqual({ tone: "waiting", body: "api: fez uma pergunta", paneId: "a" });
+    ).toEqual({ tone: "waiting", title: "api", body: "Fez uma pergunta", paneId: "a" });
     expect(
       sessionNotification("api", ["a"], { a: pane("waiting_input", { blockedReason: "dialog" }) }),
-    ).toEqual({ tone: "waiting", body: "api: espera uma confirmação", paneId: "a" });
+    ).toEqual({ tone: "waiting", title: "api", body: "Espera uma confirmação", paneId: "a" });
+  });
+
+  it("names the terminal and quotes what it asks", () => {
+    expect(
+      sessionNotification(
+        "api",
+        ["a", "b"],
+        {
+          a: pane("working"),
+          b: pane("waiting_input", { blockedReason: "question", blockedText: "Which database?" }),
+        },
+        { agentProfileId: "claude" },
+      ),
+    ).toEqual({
+      tone: "waiting",
+      title: "api · cc2",
+      body: "Fez uma pergunta: Which database?",
+      paneId: "b",
+    });
+    expect(
+      sessionNotification(
+        "api",
+        ["a"],
+        {
+          a: pane("waiting_input", {
+            blockedReason: "approval",
+            blockedDetail: "Bash",
+            blockedText: "npm run build",
+          }),
+        },
+        { agentProfileId: "claude" },
+      ),
+    ).toEqual({
+      tone: "waiting",
+      title: "api",
+      body: "Pede aprovação (Bash): npm run build",
+      paneId: "a",
+    });
   });
 
   it("announces errors, and leaves finished turns to the per-terminal notice", () => {
@@ -75,13 +124,14 @@ describe("sessionNotification", () => {
 
 describe("notifySessionStatus", () => {
   const show = vi.fn(() => Promise.resolve());
-  const waiting = { tone: "waiting" as const, body: "api: pede aprovação (Bash)" };
+  const waiting = { tone: "waiting" as const, title: "api", body: "Pede aprovação (Bash)" };
   const background = { sessionActive: false, windowFocused: false };
 
   beforeEach(() => {
     resetNotificationsForTests();
     show.mockClear();
-    vi.stubGlobal("window", { headTerminal: { notifications: { show } } });
+    requestAttention.mockClear();
+    vi.stubGlobal("window", { headTerminal: { notifications: { show, requestAttention } } });
   });
 
   afterEach(() => {
@@ -92,7 +142,7 @@ describe("notifySessionStatus", () => {
     notifySessionStatus("s", waiting, background);
     notifySessionStatus("s", waiting, background);
     expect(show).toHaveBeenCalledTimes(1);
-    expect(show).toHaveBeenCalledWith({ title: "Head Terminal", body: waiting.body, sessionId: "s" });
+    expect(show).toHaveBeenCalledWith({ title: "api", body: waiting.body, sessionId: "s" });
 
     // Back to work, then blocked again: that is a new request.
     notifySessionStatus("s", null, background);
@@ -108,6 +158,52 @@ describe("notifySessionStatus", () => {
 
   it("tells a background session's approval even with the app in front", () => {
     notifySessionStatus("s", waiting, { sessionActive: false, windowFocused: true });
+    expect(show).toHaveBeenCalledTimes(1);
+    // The window is in front: the app icon has nothing to ask.
+    expect(requestAttention).not.toHaveBeenCalled();
+  });
+
+  it("asks for attention on the app icon once per stretch, in the background", () => {
+    notifySessionStatus("s", waiting, background);
+    notifySessionStatus("s", waiting, background);
+    expect(requestAttention).toHaveBeenCalledTimes(1);
+    expect(requestAttention).toHaveBeenCalledWith("once");
+  });
+
+  it("stays silent with notifications turned off, the app icon included", () => {
+    stubPreferences({ "head-terminal.notify.enabled": "0" });
+    notifySessionStatus("s", waiting, background);
+    notifySessionStatus("t", { tone: "error", body: "api encontrou um erro" }, background);
+    notifyPaneDone("s", { paneId: "b", doneAt: 9, body: "api: cc2 concluiu" }, { windowFocused: false });
+    expect(show).not.toHaveBeenCalled();
+    expect(requestAttention).not.toHaveBeenCalled();
+  });
+
+  it("follows the notification settings", () => {
+    stubPreferences({
+      "head-terminal.notify.waiting": "0",
+      "head-terminal.notify.attention": "until-focus",
+    });
+    notifySessionStatus("s", waiting, background);
+    // No notification for an approval, but the icon still asks — until seen.
+    expect(show).not.toHaveBeenCalled();
+    expect(requestAttention).toHaveBeenCalledWith("until-focus");
+
+    stubPreferences({
+      "head-terminal.notify.sound": "0",
+      "head-terminal.notify.attention": "off",
+    });
+    notifySessionStatus("t", { tone: "error", body: "api encontrou um erro" }, background);
+    expect(show).toHaveBeenCalledWith({
+      title: "Head Terminal",
+      body: "api encontrou um erro",
+      sessionId: "t",
+      silent: true,
+    });
+    expect(requestAttention).toHaveBeenCalledTimes(1);
+
+    stubPreferences({ "head-terminal.notify.errors": "0" });
+    notifySessionStatus("u", { tone: "error", body: "web encontrou um erro" }, background);
     expect(show).toHaveBeenCalledTimes(1);
   });
 
@@ -163,7 +259,8 @@ describe("notifyPaneDone", () => {
   beforeEach(() => {
     resetNotificationsForTests();
     show.mockClear();
-    vi.stubGlobal("window", { headTerminal: { notifications: { show } } });
+    requestAttention.mockClear();
+    vi.stubGlobal("window", { headTerminal: { notifications: { show, requestAttention } } });
   });
 
   afterEach(() => {
@@ -198,6 +295,13 @@ describe("notifyPaneDone", () => {
     expect(show).not.toHaveBeenCalled();
   });
 
+  it("stays quiet with finished turns turned off, and never asks for attention", () => {
+    stubPreferences({ "head-terminal.notify.done": "0" });
+    notifyPaneDone("s", { paneId: "b", doneAt: 9, body: "api: cc2 concluiu" }, { windowFocused: false });
+    expect(show).not.toHaveBeenCalled();
+    expect(requestAttention).not.toHaveBeenCalled();
+  });
+
   it("forgets a turn once it is no longer pending", () => {
     const done = { paneId: "b", doneAt: 9, body: "api: cc2 concluiu" };
     notifyPaneDone("s", done, { windowFocused: false });
@@ -208,5 +312,54 @@ describe("notifyPaneDone", () => {
     pruneSessionNotifications(new Set(["s"]), new Set());
     notifyPaneDone("s", done, { windowFocused: false });
     expect(show).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("ensureNotificationPermission", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function stubPermission(status: string) {
+    const getPermission = vi.fn(() => Promise.resolve(status));
+    const requestPermission = vi.fn(() => Promise.resolve("granted"));
+    vi.stubGlobal("window", {
+      headTerminal: { notifications: { getPermission, requestPermission } },
+    });
+    return requestPermission;
+  }
+
+  it("asks the system once it never has", async () => {
+    stubPreferences();
+    const request = stubPermission("not-determined");
+    await ensureNotificationPermission();
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves a refusal, a grant and an unknown system alone", async () => {
+    stubPreferences();
+    for (const status of ["denied", "granted", "unknown"]) {
+      const request = stubPermission(status);
+      await ensureNotificationPermission();
+      expect(request).not.toHaveBeenCalled();
+    }
+  });
+
+  it("does not ask with notifications turned off", async () => {
+    stubPreferences({ "head-terminal.notify.enabled": "0" });
+    const request = stubPermission("not-determined");
+    await ensureNotificationPermission();
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("does not ask with every notification turned off", async () => {
+    stubPreferences({
+      "head-terminal.notify.waiting": "0",
+      "head-terminal.notify.done": "0",
+      "head-terminal.notify.errors": "0",
+    });
+    const request = stubPermission("not-determined");
+    await ensureNotificationPermission();
+    expect(request).not.toHaveBeenCalled();
   });
 });

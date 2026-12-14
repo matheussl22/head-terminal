@@ -7,6 +7,7 @@ import {
   type IpcMainEvent,
   type IpcMainInvokeEvent,
 } from "electron";
+import path from "node:path";
 
 import type {
   AgentCliInstallResult,
@@ -14,6 +15,7 @@ import type {
   AgentHookEventPayload,
   AgentUsage,
   AllowedSecretKey,
+  AttentionMode,
   BrainstormAgent,
   CheckpointInput,
   ClaudeHookSettings,
@@ -54,6 +56,13 @@ import type {
   WritePtyInput,
 } from "../types/api";
 import { IPC_CHANNELS } from "./channels";
+import {
+  getNotificationPermission,
+  onNativeNotificationActivated,
+  openNotificationSettings,
+  requestNotificationPermission,
+  showNativeNotification,
+} from "../services/notification-permission";
 import type {
   PreviewFileGrant,
   PreviewOpenRequest,
@@ -77,6 +86,14 @@ import type {
   RemoteStatus,
 } from "../../src/types/remote";
 import type { RemoteRenderer } from "../services/remote-bridge";
+import type {
+  AppSettingsSnapshot,
+  SettingsSyncConnectInput,
+  SettingsSyncConnectResult,
+  SettingsSyncPreview,
+  SettingsSyncRunResult,
+  SettingsSyncStatus,
+} from "../../src/types/settings-sync";
 import {
   WINDOWS_SHELL_COMMAND,
   WSL_DISTRO,
@@ -257,6 +274,69 @@ export interface IpcServices {
     replyCommand(reply: RemoteCommandReply): void;
     attachRenderer(renderer: RemoteRenderer | null): void;
     watchedPanes(): string[];
+  };
+  settingsSync?: {
+    status(): SettingsSyncStatus;
+    preview(input: SettingsSyncConnectInput): Promise<SettingsSyncPreview>;
+    connect(
+      input: SettingsSyncConnectInput,
+      appSettings: AppSettingsSnapshot | null,
+    ): Promise<SettingsSyncConnectResult>;
+    sync(appSettings: AppSettingsSnapshot | null): Promise<SettingsSyncRunResult>;
+    setIntervalMinutes(minutes: number): Promise<SettingsSyncStatus>;
+    disconnect(): Promise<SettingsSyncStatus>;
+    repoUrlFromFolder(folder: string): Promise<string>;
+    onStatus(listener: (status: SettingsSyncStatus) => void): () => void;
+  };
+}
+
+function asInteger(value: unknown, field: string): number {
+  if (typeof value !== "number" || !Number.isInteger(value)) {
+    throw new IpcError("INVALID_INPUT", `${field} must be an integer`);
+  }
+  return value;
+}
+
+function asSettingsSyncInput(value: unknown): SettingsSyncConnectInput {
+  const input = asRecord(value, "settingsSync");
+  const winner = input.winner;
+  if (winner !== undefined && winner !== "repo" && winner !== "local") {
+    throw new IpcError("INVALID_INPUT", "winner must be repo or local");
+  }
+  return {
+    repoUrl: asString(input.repoUrl, "repoUrl", { maxLength: 2048 }),
+    branch: asString(input.branch, "branch", { maxLength: 100 }),
+    intervalMinutes: asInteger(input.intervalMinutes, "intervalMinutes"),
+    ...(winner ? { winner } : {}),
+  };
+}
+
+/** The renderer's own settings: `head-terminal.*` strings, a bounded few. */
+function asAppSettings(value: unknown): AppSettingsSnapshot | null {
+  if (value === null || value === undefined) {
+    return null;
+  }
+  const record = asRecord(value, "appSettings");
+  if (record.version !== 1) {
+    throw new IpcError("INVALID_INPUT", "appSettings.version must be 1");
+  }
+  const entries = Object.entries(asRecord(record.localStorage, "appSettings.localStorage"));
+  if (entries.length > 200) {
+    throw new IpcError("INVALID_INPUT", "appSettings has too many keys");
+  }
+  const localStorage: Record<string, string> = {};
+  for (const [key, item] of entries) {
+    if (!key.startsWith("head-terminal.") || key.length > 200) {
+      throw new IpcError("INVALID_INPUT", "appSettings keys must be head-terminal.*");
+    }
+    localStorage[key] = asString(item, "appSettings value", { allowEmpty: true, maxLength: 100_000 });
+  }
+  return {
+    version: 1,
+    localStorage,
+    ...(record.language === undefined
+      ? {}
+      : { language: asString(record.language, "appSettings.language", { maxLength: 16 }) }),
   };
 }
 
@@ -603,26 +683,68 @@ export function registerIpc({
     pasteService.importPaths(paths),
   );
   handle(IPC_CHANNELS.clipboard.saveImage, () => pasteService.saveImageFromClipboard());
-  handle(IPC_CHANNELS.notifications.show, (_event, value) => {
+  // The pane first, the window after: the renderer reads the pane it has
+  // focused as seen as soon as the window comes back, and that must be the
+  // pane the notification is about, not whichever one was active.
+  const activateNotification = (target: NotificationTarget | null) => {
+    if (window.isDestroyed()) return;
+    if (target) send(IPC_CHANNELS.notifications.activated, target);
+    if (window.isMinimized()) window.restore();
+    window.show();
+    window.focus();
+  };
+  onNativeNotificationActivated((payload) => activateNotification(asNotificationTarget(payload)));
+
+  handle(IPC_CHANNELS.notifications.show, async (_event, value) => {
     const input = validateNotificationInput(value);
+    const target: NotificationTarget | null = input.sessionId
+      ? input.paneId
+        ? { sessionId: input.sessionId, paneId: input.paneId }
+        : { sessionId: input.sessionId }
+      : null;
+    // macOS: the app's own module, the only way usernoted still takes.
+    if (
+      await showNativeNotification({
+        title: input.title,
+        body: input.body,
+        silent: input.silent,
+        payload: target,
+      })
+    ) {
+      return;
+    }
     if (!Notification.isSupported()) return;
     const notification = new Notification(input);
-    notification.on("click", () => {
-      // The pane first, the window after: the renderer reads the pane it has
-      // focused as seen as soon as the window comes back, and that must be
-      // the pane the notification is about, not whichever one was active.
-      if (input.sessionId) {
-        const target: NotificationTarget = input.paneId
-          ? { sessionId: input.sessionId, paneId: input.paneId }
-          : { sessionId: input.sessionId };
-        send(IPC_CHANNELS.notifications.activated, target);
-      }
-      if (window.isMinimized()) window.restore();
-      window.show();
-      window.focus();
-    });
+    notification.on("click", () => activateNotification(target));
     notification.show();
   });
+
+  handle(IPC_CHANNELS.notifications.getPermission, () => getNotificationPermission());
+  handle(IPC_CHANNELS.notifications.requestPermission, () => requestNotificationPermission());
+  handle(IPC_CHANNELS.notifications.openSettings, () => openNotificationSettings());
+
+  // The Dock's own bounce stops when the app comes to the front; a taskbar
+  // flash is stopped here, on focus, or after a few blinks for "once".
+  let stopFlashTimer: ReturnType<typeof setTimeout> | null = null;
+  const stopFlash = () => {
+    if (stopFlashTimer !== null) {
+      clearTimeout(stopFlashTimer);
+      stopFlashTimer = null;
+    }
+    if (process.platform !== "darwin" && !window.isDestroyed()) window.flashFrame(false);
+  };
+  handle(IPC_CHANNELS.notifications.requestAttention, (_event, value) => {
+    const mode = asAttentionMode(value);
+    if (window.isFocused()) return;
+    if (process.platform === "darwin") {
+      app.dock?.bounce(mode === "once" ? "informational" : "critical");
+      return;
+    }
+    stopFlash();
+    window.flashFrame(true);
+    if (mode === "once") stopFlashTimer = setTimeout(stopFlash, ATTENTION_ONCE_FLASH_MS);
+  });
+  window.on("focus", stopFlash);
 
   // No hook server means no hooks: the pane runs on its title and screen,
   // which is a supported mode, not an error. The pane id names a file and is
@@ -811,6 +933,40 @@ export function registerIpc({
     sendWatch: (paneIds) => send(IPC_CHANNELS.remote.watch, paneIds),
   });
 
+  // Settings sync: the renderer hands over its localStorage settings with
+  // each request; main runs git and says whenever the state changes.
+  handle(IPC_CHANNELS.settingsSync.getStatus, () =>
+    services.settingsSync?.status() ?? unsupported("settingsSync.getStatus"),
+  );
+  handle(IPC_CHANNELS.settingsSync.preview, (_event, value) =>
+    services.settingsSync?.preview(asSettingsSyncInput(value)) ??
+      unsupported("settingsSync.preview"),
+  );
+  handle(IPC_CHANNELS.settingsSync.connect, (_event, value, settings) =>
+    services.settingsSync?.connect(asSettingsSyncInput(value), asAppSettings(settings)) ??
+      unsupported("settingsSync.connect"),
+  );
+  handle(IPC_CHANNELS.settingsSync.sync, (_event, settings) =>
+    services.settingsSync?.sync(asAppSettings(settings)) ?? unsupported("settingsSync.sync"),
+  );
+  handle(IPC_CHANNELS.settingsSync.setInterval, (_event, value) =>
+    services.settingsSync?.setIntervalMinutes(asInteger(value, "minutes")) ??
+      unsupported("settingsSync.setInterval"),
+  );
+  handle(IPC_CHANNELS.settingsSync.disconnect, () =>
+    services.settingsSync?.disconnect() ?? unsupported("settingsSync.disconnect"),
+  );
+  handle(IPC_CHANNELS.settingsSync.repoFromFolder, (_event, value) => {
+    const folder = asString(value, "folder", { maxLength: 4096 });
+    if (!path.isAbsolute(folder) || folder.includes("\0")) {
+      throw new IpcError("INVALID_INPUT", "folder must be an absolute path");
+    }
+    return services.settingsSync?.repoUrlFromFolder(folder) ?? unsupported("settingsSync.repoFromFolder");
+  });
+  const unsubscribeSettingsSync = services.settingsSync?.onStatus((status) =>
+    send(IPC_CHANNELS.settingsSync.status, status),
+  );
+
   const onWindowClose = (event: Electron.Event) => {
     if (closeApproved || isQuitting()) return;
     event.preventDefault();
@@ -887,12 +1043,17 @@ export function registerIpc({
     unsubscribePreviewOpen?.();
     unsubscribePreviewWindow?.();
     unsubscribeRemoteStatus?.();
+    unsubscribeSettingsSync?.();
     services.remote?.attachRenderer(null);
     registeredHandles.forEach((channel) => ipcMain.removeHandler(channel));
     registeredListeners.forEach(([channel, listener]) =>
       ipcMain.removeListener(channel, listener),
     );
-    if (!windowGone) window.removeListener("close", onWindowClose);
+    if (!windowGone) {
+      window.removeListener("close", onWindowClose);
+      window.removeListener("focus", stopFlash);
+    }
+    if (stopFlashTimer !== null) clearTimeout(stopFlashTimer);
     if (contents && !contents.isDestroyed()) {
       contents.removeListener("destroyed", cleanupOwner);
       contents.removeListener("render-process-gone", cleanupOwner);
@@ -1244,6 +1405,21 @@ function validateLiveDelegationInput(value: unknown): LiveDelegationInput {
         }),
     ...(resume ? { resume } : {}),
   };
+}
+
+const ATTENTION_ONCE_FLASH_MS = 3_000;
+
+function asAttentionMode(value: unknown): AttentionMode {
+  if (value === "once" || value === "until-focus") return value;
+  throw new TypeError("mode must be \"once\" or \"until-focus\"");
+}
+
+/** A click's payload back as the target it was posted with, or nothing. */
+function asNotificationTarget(value: unknown): NotificationTarget | null {
+  if (!value || typeof value !== "object") return null;
+  const { sessionId, paneId } = value as Record<string, unknown>;
+  if (typeof sessionId !== "string" || !sessionId) return null;
+  return typeof paneId === "string" && paneId ? { sessionId, paneId } : { sessionId };
 }
 
 function validateNotificationInput(value: unknown): NotificationInput {

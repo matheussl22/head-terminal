@@ -1,16 +1,21 @@
+import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
+
 import { COMMAND_PALETTE_SHORTCUT, PREVIEW_SHORTCUT } from "../../config/toolbar";
 import { revealPane } from "../../core/pane-minimize";
-import type { PaneStatusTone } from "../../core/activity-display";
+import { basenamePath } from "../../core/path-utils";
 import { usePreviewStore } from "../../core/preview-store";
+import { useSessionStore } from "../../core/session-manager";
 import { formatShortcut } from "../../core/shortcuts";
 import { msg } from "../../i18n";
-import { IconCommand, IconSettings, IconViewer } from "../ui/Icons";
+import { IconCommand, IconFolder, IconSettings, IconViewer } from "../ui/Icons";
 import {
-  findFirstPaneInTone,
+  findPanesInTone,
   StatusDot,
   useTerminalStatusCounts,
+  type PaneInTone,
 } from "../ui/StatusDot";
 import { Tooltip } from "../ui/Tooltip";
+import { useDismiss } from "./ProjectSwitcher";
 import { ViewSwitch } from "./ViewSwitch";
 
 interface AgentToolbarProps {
@@ -18,14 +23,172 @@ interface AgentToolbarProps {
   onOpenSettings: () => void;
 }
 
-/** Brings the first terminal in that state to the front — the way to answer
- * "who is waiting for me?" with ten terminals over five sessions. Out of the
- * dock or from behind a zoomed sibling too, keyboard included. */
-function jumpToFirstPane(tone: PaneStatusTone): void {
-  const target = findFirstPaneInTone(tone);
-  if (target) {
-    revealPane(target.paneId);
+/** The terminals under their session, sessions in sidebar order. */
+function groupBySession(panes: PaneInTone[]): PaneInTone[][] {
+  const groups = new Map<string, PaneInTone[]>();
+  for (const pane of panes) {
+    const group = groups.get(pane.sessionId);
+    if (group) {
+      group.push(pane);
+    } else {
+      groups.set(pane.sessionId, [pane]);
+    }
   }
+  return [...groups.values()];
+}
+
+/**
+ * A status chip that takes you to the terminals in that state — the way to
+ * answer "who is waiting for me?" with ten terminals over five sessions. With
+ * one it goes straight there; with more it opens a menu to pick which, out of
+ * the dock or from behind a zoomed sibling too, keyboard included.
+ */
+function StatusJumpChip({
+  tone,
+  count,
+  label,
+  hint,
+}: {
+  tone: "waiting" | "done" | "working";
+  count: number;
+  label: string;
+  hint: string;
+}) {
+  const [menu, setMenu] = useState<{
+    style: CSSProperties;
+    panes: PaneInTone[];
+    activePaneId: string | null;
+  } | null>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const close = () => setMenu(null);
+
+  useDismiss(menu !== null, (target) => Boolean(rootRef.current?.contains(target)), close);
+
+  // Opened from the keyboard or not, the arrows work from the first row.
+  useEffect(() => {
+    if (menu) {
+      menuRef.current?.querySelector<HTMLButtonElement>("button")?.focus();
+    }
+  }, [menu]);
+
+  const onMenuKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const items = Array.from(
+      menuRef.current?.querySelectorAll<HTMLButtonElement>("button") ?? [],
+    );
+    const index = items.indexOf(document.activeElement as HTMLButtonElement);
+    const next =
+      event.key === "ArrowDown"
+        ? (index + 1) % items.length
+        : event.key === "ArrowUp"
+          ? (index - 1 + items.length) % items.length
+          : event.key === "Home"
+            ? 0
+            : event.key === "End"
+              ? items.length - 1
+              : null;
+    if (next !== null) {
+      event.preventDefault();
+      items[next]?.focus();
+    } else if (event.key === "Escape") {
+      buttonRef.current?.focus();
+    }
+  };
+
+  const onClick = () => {
+    if (menu) {
+      close();
+      return;
+    }
+    const panes = findPanesInTone(tone);
+    if (panes.length === 1) {
+      revealPane(panes[0].paneId);
+      return;
+    }
+    const rect = buttonRef.current?.getBoundingClientRect();
+    if (panes.length === 0 || !rect) {
+      return;
+    }
+    setMenu({
+      style: { left: rect.left, top: rect.bottom + 6 },
+      panes,
+      activePaneId: useSessionStore.getState().activePaneId,
+    });
+  };
+
+  return (
+    <div ref={rootRef} className="agent-toolbar__status-jump">
+      <button
+        ref={buttonRef}
+        type="button"
+        className={`agent-toolbar__global-status status-count status-count--${tone}`}
+        title={hint}
+        aria-haspopup={count > 1 ? "menu" : undefined}
+        aria-expanded={count > 1 ? menu !== null : undefined}
+        onClick={onClick}
+      >
+        <StatusDot tone={tone} title={null} />
+        <span>{label}</span>
+      </button>
+      {menu && (
+        <div
+          ref={menuRef}
+          className={`session-context-menu agent-toolbar__status-menu agent-toolbar__status-menu--${tone}`}
+          style={menu.style}
+          role="menu"
+          aria-label={label}
+          onKeyDown={onMenuKeyDown}
+        >
+          <div className="agent-toolbar__status-menu-header">{label}</div>
+          {groupBySession(menu.panes).map((group) => (
+            <div key={group[0].sessionId} className="agent-toolbar__status-menu-group" role="group">
+              <div className="agent-toolbar__status-menu-session">
+                <span className="agent-toolbar__status-menu-title">{group[0].sessionTitle}</span>
+                {group[0].projectName && (
+                  <span className="agent-toolbar__status-menu-project">
+                    {group[0].projectName}
+                  </span>
+                )}
+              </div>
+              {group.map((pane) => {
+                const current = pane.paneId === menu.activePaneId;
+                return (
+                  <button
+                    key={pane.paneId}
+                    type="button"
+                    role="menuitem"
+                    className={
+                      current
+                        ? "agent-toolbar__status-menu-item agent-toolbar__status-menu-item--current"
+                        : "agent-toolbar__status-menu-item"
+                    }
+                    aria-current={current || undefined}
+                    onClick={() => {
+                      close();
+                      revealPane(pane.paneId);
+                    }}
+                  >
+                    <StatusDot tone={tone} title={null} />
+                    <span className="agent-toolbar__status-menu-text">
+                      <span className="agent-toolbar__status-menu-where" title={pane.cwd}>
+                        <span className="agent-toolbar__status-menu-pane">{pane.paneLabel}</span>
+                        <IconFolder size={11} className="agent-toolbar__status-menu-folder-icon" />
+                        <span className="agent-toolbar__status-menu-folder">
+                          {basenamePath(pane.cwd, pane.cwd)}
+                        </span>
+                      </span>
+                      <span className="agent-toolbar__status-menu-detail">{pane.statusLine}</span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
 }
 
 export function AgentToolbar({
@@ -45,35 +208,28 @@ export function AgentToolbar({
           Head Terminal{import.meta.env.DEV ? " (Dev)" : ""}
         </span>
         {counts.waiting > 0 && (
-          <button
-            type="button"
-            className="agent-toolbar__global-status status-count status-count--waiting"
-            title={msg.app.toolbar.waitingHint(counts.waiting)}
-            onClick={() => jumpToFirstPane("waiting")}
-          >
-            <StatusDot tone="waiting" title={null} />
-            <span>{msg.app.toolbar.waiting(counts.waiting)}</span>
-          </button>
+          <StatusJumpChip
+            tone="waiting"
+            count={counts.waiting}
+            label={msg.app.toolbar.waiting(counts.waiting)}
+            hint={msg.app.toolbar.waitingHint(counts.waiting)}
+          />
         )}
         {counts.done > 0 && (
-          <button
-            type="button"
-            className="agent-toolbar__global-status status-count status-count--done"
-            title={msg.app.toolbar.doneHint(counts.done)}
-            onClick={() => jumpToFirstPane("done")}
-          >
-            <StatusDot tone="done" title={null} />
-            <span>{msg.app.toolbar.done(counts.done)}</span>
-          </button>
+          <StatusJumpChip
+            tone="done"
+            count={counts.done}
+            label={msg.app.toolbar.done(counts.done)}
+            hint={msg.app.toolbar.doneHint(counts.done)}
+          />
         )}
         {counts.working > 0 && (
-          <span
-            className="agent-toolbar__global-status status-count status-count--working"
-            title={msg.app.toolbar.workingHint(counts.working)}
-          >
-            <StatusDot tone="working" title={null} />
-            <span>{msg.app.toolbar.working(counts.working)}</span>
-          </span>
+          <StatusJumpChip
+            tone="working"
+            count={counts.working}
+            label={msg.app.toolbar.working(counts.working)}
+            hint={msg.app.toolbar.workingHint(counts.working)}
+          />
         )}
       </div>
 

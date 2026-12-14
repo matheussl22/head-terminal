@@ -179,7 +179,49 @@ const HOOK_FIELDS = [
   "agent_type",
   "error",
   "session_id",
+  "tool_input",
+  "message",
 ] as const;
+
+/** Tools whose request is about one file: the file is what the user sees. */
+const FILE_TOOLS = new Set(["Edit", "MultiEdit", "Write", "NotebookEdit", "Read"]);
+
+/**
+ * What exactly the agent asks, in the user's words where it has them: the
+ * question of an AskUserQuestion, the command to run, the file to change,
+ * the URL to fetch, an MCP elicitation's message. Display only.
+ */
+export function hookPrompt(
+  fields: Partial<Record<(typeof HOOK_FIELDS)[number], unknown>>,
+): string | undefined {
+  const input =
+    fields.tool_input && typeof fields.tool_input === "object" && !Array.isArray(fields.tool_input)
+      ? (fields.tool_input as Record<string, unknown>)
+      : {};
+  const tool = fields.tool_name;
+  let text: unknown;
+  if (tool === "AskUserQuestion" && Array.isArray(input.questions)) {
+    const first: unknown = input.questions[0];
+    text =
+      first && typeof first === "object"
+        ? (first as Record<string, unknown>).question
+        : undefined;
+    if (typeof text === "string" && input.questions.length > 1) {
+      text = `${text} (+${input.questions.length - 1})`;
+    }
+  } else if (tool === "Bash" || tool === "PowerShell") {
+    text = input.command;
+  } else if (typeof tool === "string" && FILE_TOOLS.has(tool)) {
+    text = input.file_path ?? input.notebook_path;
+  } else if (tool === "WebFetch") {
+    text = input.url;
+  } else if (fields.hook_event_name === "Elicitation") {
+    text = fields.message;
+  }
+  if (typeof text !== "string") return undefined;
+  const flat = shortString(text.replace(/\s+/gu, " ").trim());
+  return flat ? flat : undefined;
+}
 
 /**
  * The fields the status needs from a hook body. `complete` is false when the
@@ -227,6 +269,7 @@ export function toHookPayload(
   // Lets a pane tell its own conversation from a background session that
   // was dispatched with its settings file.
   const sessionId = typeof fields.session_id === "string" ? fields.session_id.trim() : "";
+  const prompt = hookPrompt(fields);
   return {
     paneId,
     source: "claude",
@@ -235,6 +278,7 @@ export function toHookPayload(
     ...(toolName ? { toolName } : {}),
     ...(agentType !== undefined ? { agentType } : {}),
     ...(error ? { error } : {}),
+    ...(prompt ? { prompt } : {}),
     ...(SESSION_ID.test(sessionId) ? { sessionId } : {}),
     receivedAt,
   };

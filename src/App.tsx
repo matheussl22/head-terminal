@@ -27,12 +27,14 @@ import {
 import type { WorktreeRef } from "./types/session";
 import { msg } from "./i18n";
 import { useLocale } from "./i18n/react";
+import { useSettingsSync } from "./hooks/useSettingsSync";
 
 import "./styles/global.css";
 
 function App() {
   // Re-renders everything below in place when the language switches.
   useLocale();
+  useSettingsSync();
   const sessions = useSessionStore((state) => state.sessions);
   const activeSessionId = useSessionStore((state) => state.activeSessionId);
   const addSession = useSessionStore((state) => state.addSession);

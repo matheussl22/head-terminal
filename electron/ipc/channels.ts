@@ -78,6 +78,10 @@ export const IPC_CHANNELS = {
   },
   notifications: {
     show: "notifications:show",
+    requestAttention: "notifications:request-attention",
+    getPermission: "notifications:get-permission",
+    requestPermission: "notifications:request-permission",
+    openSettings: "notifications:open-settings",
     activated: "notifications:activated",
   },
   agentHooks: {
@@ -145,6 +149,17 @@ export const IPC_CHANNELS = {
     /** Main → renderer: a phone's command. */
     command: "remote:command",
     commandReply: "remote:command-reply",
+  },
+  settingsSync: {
+    getStatus: "settings-sync:get-status",
+    preview: "settings-sync:preview",
+    connect: "settings-sync:connect",
+    sync: "settings-sync:sync",
+    setInterval: "settings-sync:set-interval",
+    disconnect: "settings-sync:disconnect",
+    repoFromFolder: "settings-sync:repo-from-folder",
+    /** Main → renderer: a sync started or ended, or the connection changed. */
+    status: "settings-sync:status",
   },
 } as const;
 

@@ -64,6 +64,7 @@ import { VoiceService } from "./services/voice-service";
 import { RemoteBridge } from "./services/remote-bridge";
 import { RemoteChatFeed } from "./services/remote/remote-chat";
 import { RemoteServer } from "./services/remote/remote-server";
+import { SettingsSyncService } from "./services/settings-sync-service";
 import { WorkspaceService } from "./services/workspace-service";
 import { bindWindowsTaskbarLaunch } from "./services/windows-launcher";
 import { AGENT_HOOK_PANE_ENV } from "../src/types/agent-hooks";
@@ -448,6 +449,17 @@ async function createServices(): Promise<{
   // Claude pane finds them ready instead of waiting on them.
   void agentHooks.warmUp().catch(() => undefined);
 
+  // Settings sync works on the home directory itself. A development run can
+  // point it at a scratch home, so an e2e never commits the real ~/.claude.
+  const settingsSync = new SettingsSyncService({
+    home:
+      !app.isPackaged && process.env.HEAD_TERMINAL_SYNC_HOME
+        ? process.env.HEAD_TERMINAL_SYNC_HOME
+        : systemService.getHome(),
+    userDataPath,
+  });
+  await settingsSync.init();
+
   // The phone remote: off until Settings turns it on, then back on at every
   // start. Smoke and E2E runs never open a LAN port.
   const remoteChat = new RemoteChatFeed({
@@ -581,6 +593,16 @@ async function createServices(): Promise<{
       replyCommand: (reply) => remoteBridge.replyCommand(reply),
       attachRenderer: (renderer) => remoteBridge.attachRenderer(renderer),
       watchedPanes: () => remoteBridge.watchedPanes(),
+    },
+    settingsSync: {
+      status: () => settingsSync.status(),
+      preview: (input) => settingsSync.preview(input),
+      connect: (input, appSettings) => settingsSync.connect(input, appSettings),
+      sync: (appSettings) => settingsSync.sync(appSettings),
+      setIntervalMinutes: (minutes) => settingsSync.setIntervalMinutes(minutes),
+      disconnect: () => settingsSync.disconnect(),
+      repoUrlFromFolder: (folder) => settingsSync.repoUrlFromFolder(folder),
+      onStatus: (listener) => settingsSync.onStatus(listener),
     },
   };
 

@@ -648,6 +648,16 @@
   color: var(--text-primary);
 }
 
+.settings-row--disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.settings-row--disabled input,
+.settings-row--disabled select {
+  cursor: not-allowed;
+}
+
 .settings-row + .settings-row {
   border-top: 1px solid var(--border-subtle);
 }
@@ -1004,6 +1014,33 @@
   color: var(--status-error);
 }
 
+/* An alert the user can act on: the text, and the button that fixes it. */
+.settings-alert--action {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: var(--font-sm);
+}
+
+.settings-alert--action > button {
+  flex-shrink: 0;
+}
+
+/* Beats `.settings-row > span`, which stacks a row's text in a column. */
+.settings-row > .settings-row__actions {
+  flex-direction: row;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 6px;
+}
+
+.settings-alert--info {
+  border: 1px solid color-mix(in srgb, var(--status-waiting) 45%, transparent);
+  background: var(--status-waiting-subtle);
+  color: var(--text-primary);
+}
+
 .settings-primary-button,
 .settings-secondary-button,
 .settings-icon-button {
@@ -1292,4 +1329,137 @@
   color: var(--text-secondary);
   font-size: var(--font-sm);
   line-height: 1.45;
+}
+
+/* Settings › Sincronização */
+
+.settings-row input.settings-sync__input {
+  width: 280px;
+  padding: 7px 9px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--surface-input);
+  color: var(--text-primary);
+  font: inherit;
+  font-family: var(--font-mono);
+  font-size: var(--font-xs);
+  outline: none;
+}
+
+.settings-sync__field {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+}
+
+.settings-row input.settings-sync__input--short {
+  width: 130px;
+}
+
+.settings-row input.settings-sync__input:focus {
+  border-color: var(--accent);
+}
+
+.settings-row input.settings-sync__input:disabled {
+  opacity: 0.6;
+}
+
+.settings-sync__repo code {
+  font-family: var(--font-mono);
+  color: var(--text-secondary);
+  word-break: break-all;
+}
+
+.settings-sync__state small {
+  display: block;
+}
+
+.settings-sync__actions {
+  display: flex;
+  flex: none;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.settings-row.settings-sync__review {
+  align-items: flex-start;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.settings-sync__review p {
+  margin: 0 0 6px;
+  font-size: var(--font-sm);
+}
+
+.settings-sync__review .settings-sync__actions {
+  align-self: flex-end;
+}
+
+.settings-sync__roots {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--font-xs);
+}
+
+.settings-sync__winner {
+  margin: 12px 0 0;
+  padding: 0;
+  border: 0;
+}
+
+.settings-sync__winner legend {
+  margin-bottom: 6px;
+  font-size: var(--font-sm);
+}
+
+.settings-sync__winner label {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 4px 0;
+  cursor: pointer;
+}
+
+.settings-sync__winner label span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.settings-sync__winner small {
+  color: var(--text-muted);
+  font-size: var(--font-xs);
+}
+
+.settings-sync__error {
+  color: var(--status-error);
+  font-size: var(--font-xs);
+}
+
+.settings-sync__what strong {
+  font-size: var(--font-sm);
+}
+
+.settings-sync__what dl {
+  margin: 10px 0 0;
+  font-size: var(--font-xs);
+}
+
+.settings-sync__what dt {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.settings-sync__what dd {
+  margin: 2px 0 10px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+
+.settings-sync__what dd:last-child {
+  margin-bottom: 0;
 }

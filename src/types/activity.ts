@@ -25,6 +25,9 @@ export interface PaneBlock {
   /** Display only: the tool of a permission request ("Bash", "Write"), or
    * what the agent asked about. */
   detail?: string;
+  /** Display only: what exactly is asked — the question, the command, the
+   * file — when the agent said so. */
+  text?: string;
 }
 
 /**

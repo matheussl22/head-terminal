@@ -55,6 +55,7 @@ import {
 } from "../../core/ui-preferences";
 import {
   IconAgentClaude,
+  IconBell,
   IconCheck,
   IconClose,
   IconLock,
@@ -62,10 +63,13 @@ import {
   IconPhone,
   IconPlug,
   IconPlus,
+  IconRefresh,
   IconSliders,
   IconTrash,
 } from "../ui/Icons";
+import { NotificationSettings } from "./NotificationSettings";
 import { RemoteSettings } from "./RemoteSettings";
+import { SettingsSyncSection } from "./SettingsSyncSection";
 
 interface SettingsDialogProps {
   open: boolean;
@@ -78,7 +82,13 @@ interface McpAgentState {
   loading: boolean;
 }
 
-type SettingsSection = "terminal" | "profiles" | "integrations" | "phone";
+type SettingsSection =
+  | "terminal"
+  | "profiles"
+  | "integrations"
+  | "notifications"
+  | "phone"
+  | "sync";
 
 function statusClass(status: string): string {
   if (status.includes("✔")) return "settings-mcp-status--ok";
@@ -433,11 +443,27 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
             </button>
             <button
               type="button"
+              className={activeSection === "notifications" ? "settings-nav__item settings-nav__item--active" : "settings-nav__item"}
+              onClick={() => setActiveSection("notifications")}
+            >
+              <IconBell size={16} />
+              {msg.settings.notifications}
+            </button>
+            <button
+              type="button"
               className={activeSection === "phone" ? "settings-nav__item settings-nav__item--active" : "settings-nav__item"}
               onClick={() => setActiveSection("phone")}
             >
               <IconPhone size={16} />
               {msg.settings.phone}
+            </button>
+            <button
+              type="button"
+              className={activeSection === "sync" ? "settings-nav__item settings-nav__item--active" : "settings-nav__item"}
+              onClick={() => setActiveSection("sync")}
+            >
+              <IconRefresh size={16} />
+              {msg.settings.sync}
             </button>
           </nav>
 
@@ -912,7 +938,9 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
               </section>
             )}
 
+            {activeSection === "notifications" && <NotificationSettings />}
             {activeSection === "phone" && <RemoteSettings />}
+            {activeSection === "sync" && <SettingsSyncSection />}
           </main>
         </div>
 

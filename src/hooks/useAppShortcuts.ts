@@ -10,6 +10,7 @@ import {
 } from "../core/session-manager";
 import { closePaneWithWorktreeReview } from "../core/worktree";
 import {
+  ensureNotificationPermission,
   notifyPaneDone,
   notifySessionStatus,
   paneDoneNotifications,
@@ -41,6 +42,10 @@ const SEEN_ON_RETURN_DELAY_MS = 250;
 
 export function useActivityNotifications(): void {
   useEffect(() => {
+    void ensureNotificationPermission();
+  }, []);
+
+  useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | null = null;
 
     const check = () => {
@@ -55,12 +60,10 @@ export function useActivityNotifications(): void {
       for (const session of sessions) {
         const paneIds = collectPaneIds(session.layout);
         const options = { spawned: Boolean(spawnedSessionIds[session.id]) };
-        const notification = sessionNotification(
-          session.title,
-          paneIds,
-          paneRuntime,
-          options,
-        );
+        const notification = sessionNotification(session.title, paneIds, paneRuntime, {
+          ...options,
+          agentProfileId: session.agentProfileId,
+        });
         notifySessionStatus(session.id, notification, {
           sessionActive: terminalsShown && session.id === activeSessionId,
           windowFocused,

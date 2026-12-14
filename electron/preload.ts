@@ -17,6 +17,7 @@ import type {
 } from "../src/types/remote";
 import type { BotsEvent } from "../src/types/bots";
 import type { PreviewOpenRequest } from "../src/types/preview";
+import type { SettingsSyncStatus } from "../src/types/settings-sync";
 
 type Delivery = (payload: unknown) => void;
 
@@ -207,6 +208,11 @@ const api: HeadTerminalApi = {
   },
   notifications: {
     show: (input) => ipcRenderer.invoke(IPC_CHANNELS.notifications.show, input),
+    requestAttention: (mode) =>
+      ipcRenderer.invoke(IPC_CHANNELS.notifications.requestAttention, mode),
+    getPermission: () => ipcRenderer.invoke(IPC_CHANNELS.notifications.getPermission),
+    requestPermission: () => ipcRenderer.invoke(IPC_CHANNELS.notifications.requestPermission),
+    openSettings: () => ipcRenderer.invoke(IPC_CHANNELS.notifications.openSettings),
     onActivated: (callback) =>
       subscribe(IPC_CHANNELS.notifications.activated, callback),
   },
@@ -281,6 +287,18 @@ const api: HeadTerminalApi = {
     onCommand: (callback) =>
       subscribe<RemoteCommandRequest>(IPC_CHANNELS.remote.command, callback),
     replyCommand: (reply) => ipcRenderer.send(IPC_CHANNELS.remote.commandReply, reply),
+  },
+  settingsSync: {
+    getStatus: () => ipcRenderer.invoke(IPC_CHANNELS.settingsSync.getStatus),
+    preview: (input) => ipcRenderer.invoke(IPC_CHANNELS.settingsSync.preview, input),
+    connect: (input, appSettings) =>
+      ipcRenderer.invoke(IPC_CHANNELS.settingsSync.connect, input, appSettings),
+    sync: (appSettings) => ipcRenderer.invoke(IPC_CHANNELS.settingsSync.sync, appSettings),
+    setInterval: (minutes) => ipcRenderer.invoke(IPC_CHANNELS.settingsSync.setInterval, minutes),
+    disconnect: () => ipcRenderer.invoke(IPC_CHANNELS.settingsSync.disconnect),
+    repoFromFolder: (folder) => ipcRenderer.invoke(IPC_CHANNELS.settingsSync.repoFromFolder, folder),
+    onStatus: (callback) =>
+      subscribe<SettingsSyncStatus>(IPC_CHANNELS.settingsSync.status, callback),
   },
 };
 

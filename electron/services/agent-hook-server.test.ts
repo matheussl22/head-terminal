@@ -260,9 +260,38 @@ describe("hook body parsing", () => {
       source: "claude",
       event: "PermissionRequest",
       toolName: "Write",
+      prompt: "/repo/a.txt",
       sessionId: "3f2c1a9e-7b4d-4e21-9c55-0a1b2c3d4e5f",
       receivedAt: 42,
     });
+  });
+
+  it("says what exactly is asked: the question, the command, the URL", () => {
+    const prompt = (fields: Record<string, unknown>) =>
+      toHookPayload(PANE, { hook_event_name: "PermissionRequest", ...fields }, 1)?.prompt;
+    expect(
+      prompt({
+        tool_name: "AskUserQuestion",
+        tool_input: {
+          questions: [
+            { question: "Which\n database?", options: [{ label: "Postgres" }] },
+            { question: "Which port?" },
+          ],
+        },
+      }),
+    ).toBe("Which database? (+1)");
+    expect(prompt({ tool_name: "Bash", tool_input: { command: "npm run build" } })).toBe(
+      "npm run build",
+    );
+    expect(prompt({ tool_name: "WebFetch", tool_input: { url: "https://x.dev" } })).toBe(
+      "https://x.dev",
+    );
+    expect(
+      prompt({ hook_event_name: "Elicitation", message: "Pick a repository" }),
+    ).toBe("Pick a repository");
+    expect(prompt({ tool_name: "Bash", tool_input: { command: "x".repeat(1_000) } })).toHaveLength(256);
+    expect(prompt({ tool_name: "ExitPlanMode", tool_input: { plan: "..." } })).toBeUndefined();
+    expect(prompt({ tool_name: "Bash", tool_input: "rm" })).toBeUndefined();
   });
 
   it("trims the session id and drops one that is not id-shaped", () => {
