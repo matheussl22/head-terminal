@@ -1342,6 +1342,75 @@
   background: var(--accent);
 }
 
+/* Moving a pane: drag its header onto a side of another (PaneDragLayer). */
+
+.session-workspace__canvas--movable .terminal-pane-header {
+  cursor: grab;
+}
+
+.session-workspace__canvas--movable .terminal-pane-header :is(button, [role="button"]) {
+  cursor: pointer;
+}
+
+.session-workspace__canvas--movable .terminal-pane-header input {
+  cursor: text;
+}
+
+body.pane-dragging,
+body.pane-dragging * {
+  cursor: grabbing !important;
+  user-select: none !important;
+}
+
+/* xterm would show link hovers and selection under the pointer. */
+body.pane-dragging .terminal-pane {
+  pointer-events: none;
+}
+
+.pane-drag-source,
+.pane-drop-preview {
+  position: absolute;
+  z-index: var(--z-overlay);
+  box-sizing: border-box;
+  border-radius: var(--radius-pane);
+  pointer-events: none;
+}
+
+.pane-drag-source {
+  background: color-mix(in srgb, var(--surface-terminal) 55%, transparent);
+  outline: 1px dashed var(--border-default);
+  outline-offset: -1px;
+}
+
+.pane-drop-preview {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px solid var(--accent);
+  background: var(--accent-subtle);
+  transition:
+    top var(--transition-fast),
+    left var(--transition-fast),
+    width var(--transition-fast),
+    height var(--transition-fast);
+}
+
+.pane-drop-preview__label {
+  padding: 4px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--accent);
+  color: var(--accent-fg);
+  font-size: var(--font-xs);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pane-drop-preview {
+    transition: none;
+  }
+}
+
 /* In-pane search (Ctrl+F) */
 
 .terminal-search-bar {

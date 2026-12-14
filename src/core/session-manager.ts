@@ -10,7 +10,9 @@ import {
   equalizeLayout,
   findPaneNode,
   mapPaneNodes,
+  movePaneInLayout,
   resolvePaneCwd,
+  type PaneDropZone,
   setPaneClaudeBypassInLayout,
   setPaneCwdInLayout,
   setPaneWorktreeInLayout,
@@ -328,6 +330,10 @@ interface SessionStore {
    * whichever one happens to hold focus. */
   splitPane: (paneId: string, direction: SplitDirection) => void;
   closePane: (paneId: string) => void;
+  /** Leva um terminal, arrastado pelo cabeçalho, para um lado de outro da
+   * mesma sessão (ou troca os dois de lugar). Ninguém reinicia: o terminal só
+   * muda de posição. */
+  movePane: (sourcePaneId: string, targetPaneId: string, zone: PaneDropZone) => void;
   /** Shows this pane alone in the space the session's terminals already
    * occupy, or brings the others back when it is the one maximized. */
   toggleMaximizedPane: (paneId: string) => void;
@@ -1781,6 +1787,28 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
         maximizedPaneIds,
         activePaneId,
       };
+      persistWorkspaceState({ ...state, ...next }, { immediate: true });
+      return next;
+    }),
+
+  movePane: (sourcePaneId, targetPaneId, zone) =>
+    set((state) => {
+      const session = state.sessions.find((item) => sessionHasPane(item, sourcePaneId));
+      if (!session || !sessionHasPane(session, targetPaneId)) {
+        return state;
+      }
+      const layout = movePaneInLayout(session.layout, sourcePaneId, targetPaneId, zone);
+      if (layout === session.layout) {
+        return state;
+      }
+
+      const sessions = state.sessions.map((item) =>
+        item.id === session.id ? { ...item, layout } : item,
+      );
+      // A zoom would hide where the pane just landed.
+      const maximizedPaneIds = { ...state.maximizedPaneIds };
+      delete maximizedPaneIds[session.id];
+      const next = { sessions, maximizedPaneIds };
       persistWorkspaceState({ ...state, ...next }, { immediate: true });
       return next;
     }),

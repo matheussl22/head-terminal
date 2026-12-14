@@ -1367,3 +1367,63 @@ describe("useSessionStore closing the active session", () => {
     expect(useSessionStore.getState().spawnedSessionIds).toEqual({ A: true });
   });
 });
+
+describe("useSessionStore movePane", () => {
+  beforeEach(() => {
+    const storage = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+      removeItem: (key: string) => storage.delete(key),
+    });
+    useSessionStore.setState(useSessionStore.getInitialState(), true);
+  });
+
+  function stackedSession() {
+    const created = session("s");
+    useSessionStore.getState().addSession(created);
+    const [top] = collectPaneIds(created.layout);
+    useSessionStore.getState().splitPane(top, "vertical");
+    const [, bottom] = collectPaneIds(useSessionStore.getState().sessions[0].layout);
+    return { top, bottom };
+  }
+
+  it("puts the bottom terminal beside the top one without restarting either", () => {
+    const { top, bottom } = stackedSession();
+    const restartKeys = useSessionStore.getState().paneRestartKeys;
+
+    useSessionStore.getState().movePane(bottom, top, "right");
+
+    const state = useSessionStore.getState();
+    expect(state.sessions[0].layout).toMatchObject({
+      kind: "split",
+      direction: "horizontal",
+      first: { paneId: top },
+      second: { paneId: bottom },
+    });
+    expect(state.paneRestartKeys).toEqual(restartKeys);
+  });
+
+  it("drops the session's zoom so the moved terminal is seen", () => {
+    const { top, bottom } = stackedSession();
+    useSessionStore.getState().toggleMaximizedPane(top);
+    expect(useSessionStore.getState().maximizedPaneIds.s).toBe(top);
+
+    useSessionStore.getState().movePane(bottom, top, "center");
+
+    expect(useSessionStore.getState().maximizedPaneIds.s).toBeUndefined();
+    expect(collectPaneIds(useSessionStore.getState().sessions[0].layout)).toEqual([bottom, top]);
+  });
+
+  it("ignores a target in another session", () => {
+    const { top } = stackedSession();
+    const other = session("other");
+    useSessionStore.getState().addSession(other);
+    const [otherPane] = collectPaneIds(other.layout);
+    const before = useSessionStore.getState().sessions;
+
+    useSessionStore.getState().movePane(top, otherPane, "left");
+
+    expect(useSessionStore.getState().sessions).toBe(before);
+  });
+});

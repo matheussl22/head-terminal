@@ -207,6 +207,111 @@ export function closePaneInLayout(
   };
 }
 
+/** Onde um terminal arrastado cai sobre outro: num dos lados dele, que passa a
+ * dividir o espaço ao meio, ou no meio, e os dois trocam de lugar. */
+export type PaneDropZone = "left" | "right" | "top" | "bottom" | "center";
+
+/** Replaces one pane node by whatever `replace` builds from it. */
+function replacePaneNode(
+  layout: LayoutNode,
+  paneId: string,
+  replace: (pane: PaneLayoutNode) => LayoutNode,
+): LayoutNode {
+  if (layout.kind === "pane") {
+    return layout.paneId === paneId ? replace(layout) : layout;
+  }
+  return {
+    ...layout,
+    first: replacePaneNode(layout.first, paneId, replace),
+    second: replacePaneNode(layout.second, paneId, replace),
+  };
+}
+
+/** Os dois terminais trocam de lugar, cada um com a sua pasta; as divisões e
+ * as proporções ficam como estavam. */
+export function swapPanesInLayout(
+  layout: LayoutNode,
+  firstPaneId: string,
+  secondPaneId: string,
+): LayoutNode {
+  const first = findPaneNode(layout, firstPaneId);
+  const second = findPaneNode(layout, secondPaneId);
+  if (!first || !second || firstPaneId === secondPaneId) {
+    return layout;
+  }
+  return mapPaneNodes(layout, (pane) =>
+    pane.paneId === firstPaneId ? second : pane.paneId === secondPaneId ? first : pane,
+  );
+}
+
+/** Tira o terminal de onde está (o vizinho fica com o espaço dele, como ao
+ * fechar) e o encaixa num lado de outro, dividindo o espaço desse ao meio. No
+ * meio (`center`) os dois só trocam de lugar. O nó vai inteiro: a pasta e o
+ * worktree do terminal vão junto. */
+export function movePaneInLayout(
+  layout: LayoutNode,
+  sourcePaneId: string,
+  targetPaneId: string,
+  zone: PaneDropZone,
+): LayoutNode {
+  const source = findPaneNode(layout, sourcePaneId);
+  if (!source || sourcePaneId === targetPaneId || !findPaneNode(layout, targetPaneId)) {
+    return layout;
+  }
+  if (zone === "center") {
+    return swapPanesInLayout(layout, sourcePaneId, targetPaneId);
+  }
+
+  const direction: SplitDirection =
+    zone === "left" || zone === "right" ? "horizontal" : "vertical";
+  const sourceFirst = zone === "left" || zone === "top";
+  return replacePaneNode(
+    closePaneInLayout(layout, sourcePaneId),
+    targetPaneId,
+    (target) => ({
+      kind: "split",
+      direction,
+      ratio: 0.5,
+      first: sourceFirst ? source : target,
+      second: sourceFirst ? target : source,
+    }),
+  );
+}
+
+/** Which zone of a pane the pointer is over, from its position inside the
+ * pane (0–1 on each axis): the middle swaps, anywhere else picks the nearest
+ * side — the pane split along its diagonals, like an editor's drop targets. */
+export function paneDropZoneAt(x: number, y: number): PaneDropZone {
+  if (x > 0.3 && x < 0.7 && y > 0.3 && y < 0.7) {
+    return "center";
+  }
+  const sides: Array<[PaneDropZone, number]> = [
+    ["left", x],
+    ["right", 1 - x],
+    ["top", y],
+    ["bottom", 1 - y],
+  ];
+  return sides.reduce((nearest, side) => (side[1] < nearest[1] ? side : nearest))[0];
+}
+
+/** The part of the target pane the dragged one would take after the drop. */
+export function paneDropPreviewRect(rect: PaneRect, zone: PaneDropZone): PaneRect {
+  const halfWidth = rect.width / 2;
+  const halfHeight = rect.height / 2;
+  switch (zone) {
+    case "left":
+      return { ...rect, width: halfWidth };
+    case "right":
+      return { ...rect, left: rect.left + halfWidth, width: halfWidth };
+    case "top":
+      return { ...rect, height: halfHeight };
+    case "bottom":
+      return { ...rect, top: rect.top + halfHeight, height: halfHeight };
+    case "center":
+      return rect;
+  }
+}
+
 export function collectPaneRects(
   node: LayoutNode,
   bounds: Bounds = FULL_BOUNDS,

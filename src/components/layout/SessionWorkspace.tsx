@@ -8,15 +8,18 @@ import {
   collectVisiblePaneRects,
   collectVisibleSplitDividers,
   resolvePaneCwd,
+  type PaneDropZone,
 } from "../../core/session-layout";
 import { debounce } from "../../core/debounce";
 import { fitPanes } from "../../core/pane-fit-registry";
+import { getTerminal } from "../../core/terminal-registry";
 import { useSessionStore } from "../../core/session-manager";
 import { closePaneWithWorktreeReview } from "../../core/worktree";
 import type { AgentSession } from "../../types/session";
 import { MinimizedPaneDock } from "../terminal/MinimizedPaneDock";
 import { TerminalStatusBar } from "../terminal/TerminalStatusBar";
 import { LayoutDividers } from "./LayoutDividers";
+import { PaneDragLayer } from "./PaneDragLayer";
 import { TerminalPane } from "../terminal/TerminalPane";
 
 interface SessionWorkspaceProps {
@@ -39,6 +42,7 @@ export const SessionWorkspace = memo(function SessionWorkspace({
   const activeSessionId = useSessionStore((state) => state.activeSessionId);
   const setActivePaneId = useSessionStore((state) => state.setActivePaneId);
   const setActiveSessionId = useSessionStore((state) => state.setActiveSessionId);
+  const movePane = useSessionStore((state) => state.movePane);
   const maximizedPaneId = useSessionStore(
     (state) => state.maximizedPaneIds[session.id] ?? null,
   );
@@ -79,15 +83,13 @@ export const SessionWorkspace = memo(function SessionWorkspace({
     () => paneIds.filter((paneId) => !minimizedSet.has(paneId)),
     [paneIds, minimizedSet],
   );
-  const visibleRectById = useMemo(
-    () =>
-      new Map(
-        collectVisiblePaneRects(session.layout, minimizedSet).map((rect) => [
-          rect.paneId,
-          rect,
-        ]),
-      ),
+  const visibleRects = useMemo(
+    () => collectVisiblePaneRects(session.layout, minimizedSet),
     [session.layout, minimizedSet],
+  );
+  const visibleRectById = useMemo(
+    () => new Map(visibleRects.map((rect) => [rect.paneId, rect])),
+    [visibleRects],
   );
   const dividers = useMemo(
     () => collectVisibleSplitDividers(session.layout, minimizedSet),
@@ -141,11 +143,24 @@ export const SessionWorkspace = memo(function SessionWorkspace({
     setActivePaneId(paneId);
   };
 
+  const dropPane = (
+    sourcePaneId: string,
+    targetPaneId: string,
+    zone: PaneDropZone,
+  ) => {
+    movePane(sourcePaneId, targetPaneId, zone);
+    focusPane(sourcePaneId);
+    // React moves the pane's node to its new place in the list, and a moved
+    // node loses the keyboard even when it already was the active pane.
+    requestAnimationFrame(() => getTerminal(sourcePaneId)?.terminal.focus());
+  };
+
   if (!shouldSpawn) {
     return null;
   }
 
   const allMinimized = onScreenPaneIds.length === 0;
+  const canMovePanes = zoomedPaneId === null && onScreenPaneIds.length > 1;
 
   return (
     <section
@@ -156,7 +171,14 @@ export const SessionWorkspace = memo(function SessionWorkspace({
       }
       aria-hidden={!isVisible}
     >
-      <div ref={canvasRef} className="session-workspace__canvas">
+      <div
+        ref={canvasRef}
+        className={
+          canMovePanes
+            ? "session-workspace__canvas session-workspace__canvas--movable"
+            : "session-workspace__canvas"
+        }
+      >
         {paneIds.map((paneId, index) => {
           const isMinimized = minimizedSet.has(paneId);
           const isParked =
@@ -218,6 +240,13 @@ export const SessionWorkspace = memo(function SessionWorkspace({
         {zoomedPaneId === null && (
           <LayoutDividers sessionId={session.id} dividers={dividers} />
         )}
+
+        <PaneDragLayer
+          canvasRef={canvasRef}
+          rects={visibleRects}
+          enabled={canMovePanes}
+          onDrop={dropPane}
+        />
 
         {allMinimized && (
           <MinimizedPaneDock
