@@ -1,5 +1,6 @@
 import type { Locale } from "../locale";
 import { app } from "./app";
+import { bots } from "./bots";
 import { brainstorm } from "./brainstorm";
 import { core } from "./core";
 import { createSession } from "./create-session";
@@ -11,6 +12,7 @@ import { terminal } from "./terminal";
 /** One module per area of the app, each holding both languages side by side. */
 const AREAS = {
   app,
+  bots,
   brainstorm,
   core,
   createSession,

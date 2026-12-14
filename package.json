@@ -23,6 +23,7 @@
     "e2e:clipboard:win": "node --experimental-websocket scripts/e2e-clipboard-paste-win.mjs",
     "e2e:fit-guard:win": "node --experimental-websocket scripts/e2e-fit-guard-win.mjs",
     "e2e:remote:win": "node --experimental-websocket scripts/e2e-hibernate-remote-win.mjs",
+    "e2e:bots:win": "node --experimental-websocket scripts/e2e-bots-win.mjs",
     "package": "cross-env NODE_ENV=production electron-forge package",
     "make": "cross-env NODE_ENV=production electron-forge make",
     "install:mac": "npm run package && bash scripts/install-mac-app.sh",

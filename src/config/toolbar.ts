@@ -6,6 +6,8 @@ export const COMMAND_PALETTE_SHORTCUT = "Ctrl+Shift+P";
 export const VOICE_SHORTCUT = "F9";
 export const BRAINSTORM_SHORTCUT = "F10";
 export const BRAINSTORM_END_SHORTCUT = "F11";
+/** Terminais ⇄ Bots (see src/core/view-mode.ts). */
+export const VIEW_SWITCH_SHORTCUT = "Ctrl+Shift+B";
 
 export interface ToolbarCommand {
   id: string;

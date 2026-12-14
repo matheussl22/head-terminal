@@ -2,22 +2,27 @@
 import {
   Activity,
   ArrowUpFromLine,
+  AudioLines,
   ChevronDown,
+  ChevronRight,
   Command,
   Bird,
   Bot,
   Check,
   Cpu,
   Ellipsis,
+  File,
   Folder,
   FolderOpen,
   GitBranch,
   Grid2x2,
   HardDrive,
   History,
+  Image,
   LockKeyhole,
   Maximize2,
   MemoryStick,
+  MessageSquarePlus,
   Mic,
   Moon,
   Smartphone,
@@ -29,13 +34,18 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  SendHorizontal,
   Settings2,
   Shield,
   ShieldOff,
   SlidersHorizontal,
+  Sparkles,
+  Square,
   SquareSplitHorizontal,
   SquareSplitVertical,
+  SquareTerminal,
   Terminal,
+  TriangleAlert,
   Trash2,
   Plug,
   X,
@@ -257,4 +267,51 @@ export function IconAgentOrnith({ className, size = 16 }: IconProps) {
 
 export function IconAgentQwen({ className, size = 16 }: IconProps) {
   return <Bot className={className} size={size} aria-hidden />;
+}
+
+/** The Terminais side of the Terminais/Bots switch. */
+export function IconTerminals({ className, size = 14 }: IconProps) {
+  return <SquareTerminal className={className} size={size} aria-hidden />;
+}
+
+/** The Bots side of the switch, and a bot with no engine logo of its own. */
+export function IconBot({ className, size = 14 }: IconProps) {
+  return <Bot className={className} size={size} aria-hidden />;
+}
+
+export function IconImage({ className, size = 14 }: IconProps) {
+  return <Image className={className} size={size} aria-hidden />;
+}
+
+export function IconAudio({ className, size = 14 }: IconProps) {
+  return <AudioLines className={className} size={size} aria-hidden />;
+}
+
+export function IconFile({ className, size = 14 }: IconProps) {
+  return <File className={className} size={size} aria-hidden />;
+}
+
+export function IconSend({ className, size = 14 }: IconProps) {
+  return <SendHorizontal className={className} size={size} aria-hidden />;
+}
+
+/** Stop a running turn. */
+export function IconStop({ className, size = 14 }: IconProps) {
+  return <Square className={className} size={size} aria-hidden />;
+}
+
+export function IconSparkles({ className, size = 14 }: IconProps) {
+  return <Sparkles className={className} size={size} aria-hidden />;
+}
+
+export function IconNewConversation({ className, size = 14 }: IconProps) {
+  return <MessageSquarePlus className={className} size={size} aria-hidden />;
+}
+
+export function IconChevronRight({ className, size = 14 }: IconProps) {
+  return <ChevronRight className={className} size={size} aria-hidden />;
+}
+
+export function IconWarning({ className, size = 14 }: IconProps) {
+  return <TriangleAlert className={className} size={size} aria-hidden />;
 }

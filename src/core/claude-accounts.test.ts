@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   claudeProfileConfigDir,
@@ -8,6 +8,7 @@ import {
   loadClaudeAccountProfiles,
   renameClaudeAccountProfile,
   resolveClaudeConfigDir,
+  subscribeClaudeProfiles,
 } from "./claude-accounts";
 import { setCachedPlatformInfoForTests } from "./platform-info";
 
@@ -38,6 +39,23 @@ afterEach(() => {
 });
 
 describe("claude account profiles", () => {
+  it("tells subscribers about every create, rename and delete, and nothing else", () => {
+    const listener = vi.fn();
+    const unsubscribe = subscribeClaudeProfiles(listener);
+
+    const profile = createClaudeAccountProfile("Empresa", "/home/test");
+    renameClaudeAccountProfile(profile.id, "Trabalho");
+    renameClaudeAccountProfile(DEFAULT_CLAUDE_ACCOUNT_ID, "Pessoal");
+    deleteClaudeAccountProfile(profile.id);
+    expect(() => createClaudeAccountProfile("Pessoal", "/home/test")).toThrow();
+    loadClaudeAccountProfiles();
+
+    expect(listener).toHaveBeenCalledTimes(4);
+    unsubscribe();
+    createClaudeAccountProfile("Outra", "/home/test");
+    expect(listener).toHaveBeenCalledTimes(4);
+  });
+
   it("persists an isolated profile and resolves its config directory", () => {
     const profile = createClaudeAccountProfile("Empresa", "/home/test/");
 

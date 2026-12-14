@@ -74,10 +74,33 @@ kbd {
 }
 
 .app-shell__body {
+  position: relative;
   display: flex;
   flex: 1;
   min-height: 0;
   background: var(--surface-window);
+}
+
+/* Terminais and Bots are two layers stacked over the whole body. The
+   terminals' layer is the same box in both views — absolute, inset 0 — so
+   switching never changes a pane's size: no fit, no resize, no SIGWINCH to
+   the agents. The layer out of view is parked like a hidden session (see
+   .session-workspace--hidden): translated off-screen, where xterm pauses its
+   renderer, and `inert` in the markup keeps focus and clicks out of it. Only
+   the parked layer has a transform: on the visible one it would become the
+   containing block of every position:fixed menu inside. */
+.app-shell__layer {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+}
+
+.app-shell__layer--parked {
+  transform: translateX(-200vw);
+  visibility: hidden;
+  pointer-events: none;
 }
 
 .app-shell__main {

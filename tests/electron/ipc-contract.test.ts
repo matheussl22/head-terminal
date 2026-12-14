@@ -123,6 +123,7 @@ function fakeWindow(): FakeWindowHarness {
   };
   const window = {
     webContents,
+    isDestroyed: vi.fn(() => false),
     setTitle: vi.fn(),
     close: vi.fn(),
     on: vi.fn(),
@@ -173,7 +174,8 @@ describe("Electron IPC contract", () => {
     const channels = flattenChannels(IPC_CHANNELS);
 
     expect(new Set(channels).size).toBe(channels.length);
-    expect(channels).toHaveLength(83);
+    // 83 before the bots layer, which added 16 (src/types/bots.ts BotsApi).
+    expect(channels).toHaveLength(99);
     expect(channels.every((channel) => /^[a-z][a-z-]*:[a-z][a-z-]*$/.test(channel))).toBe(true);
   });
 
@@ -192,6 +194,7 @@ describe("Electron IPC contract", () => {
       IPC_CHANNELS.live.endRequested,
       IPC_CHANNELS.live.delegationProgress,
       IPC_CHANNELS.agentHooks.event,
+      IPC_CHANNELS.bots.event,
       IPC_CHANNELS.remote.status,
       IPC_CHANNELS.remote.watch,
       IPC_CHANNELS.remote.command,
@@ -205,6 +208,23 @@ describe("Electron IPC contract", () => {
     expect(registered.some((channel) => /(^|:)(invoke|send|execute)$/.test(channel))).toBe(false);
 
     remove();
+    expect(electron.handles.size).toBe(0);
+    expect(electron.listeners.size).toBe(0);
+  });
+
+  it("unregisters everything when the window is already destroyed", () => {
+    const harness = fakeWindow();
+    const remove = registerIpc({ window: harness.window });
+    // The "closed" event runs this after the BrowserWindow is gone, when
+    // even reading `window.webContents` throws.
+    const destroyed = harness.window as unknown as Record<string, unknown>;
+    destroyed.isDestroyed = vi.fn(() => true);
+    Object.defineProperty(destroyed, "webContents", {
+      get() {
+        throw new TypeError("Object has been destroyed");
+      },
+    });
+    expect(() => remove()).not.toThrow();
     expect(electron.handles.size).toBe(0);
     expect(electron.listeners.size).toBe(0);
   });

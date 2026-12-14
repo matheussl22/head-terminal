@@ -97,6 +97,25 @@ export const IPC_CHANNELS = {
   migration: {
     loadPreferences: "migration:load-preferences",
   },
+  bots: {
+    getState: "bots:get-state",
+    addProject: "bots:add-project",
+    removeProject: "bots:remove-project",
+    saveBot: "bots:save-bot",
+    deleteBot: "bots:delete-bot",
+    send: "bots:send-message",
+    stop: "bots:stop",
+    newConversation: "bots:new-conversation",
+    cancelTask: "bots:cancel-task",
+    getAccounts: "bots:get-accounts",
+    setClaudeProfiles: "bots:set-claude-profiles",
+    listModels: "bots:list-models",
+    readPreview: "bots:read-preview",
+    openPath: "bots:open-path",
+    revealPath: "bots:reveal-path",
+    /** Main → renderer: a BotsEvent (see src/types/bots.ts). */
+    event: "bots:event",
+  },
   remote: {
     getStatus: "remote:get-status",
     setEnabled: "remote:set-enabled",
