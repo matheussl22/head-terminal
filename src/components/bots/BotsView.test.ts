@@ -330,7 +330,14 @@ describe("BotsView", () => {
     expect(text).toContain("2 passos");
     expect(text).toContain("Rodando");
     expect(text).toContain("Esta tarefa saiu do histórico.");
-    expect(host.querySelector(".bot-working")).not.toBeNull();
+    // The master's turn runs, nothing said yet: the live panel says it
+    // started; its team's running task is in "Time agora".
+    expect(host.querySelector('[data-testid="bot-live"]')?.getAttribute("data-phase")).toBe("starting");
+    expect(
+      Array.from(host.querySelectorAll('[data-testid="team-live-row"]')).map((row) =>
+        row.getAttribute("data-bot-name"),
+      ),
+    ).toEqual(["Texturas"]);
     expect(host.querySelector(".view-switch__badge")?.textContent).toBe("2");
     expect(host.querySelector("a.bot-md__link")?.getAttribute("target")).toBe("_blank");
     // The Codex bot has no Codex login behind it.
@@ -997,5 +1004,230 @@ describe("BotsView", () => {
     );
     expect(host.querySelector('[data-testid="bot-activity"]')).toBeNull();
     expect(title("m1")).toBeNull();
+  });
+  it("shows the work live, by phase, over the composer — and only while it runs", async () => {
+    const since = Date.now() - 4_000;
+    const thinking = {
+      text: "pensando… 950 tokens",
+      since,
+      phase: "thinking" as const,
+      tokens: 950,
+      detail: "**Planning the chest**\n\nI'm working out a polygon budget of about 800 triangles.",
+    };
+    await render({
+      ...TEAM,
+      conversations: {
+        ...TEAM.conversations,
+        c1: {
+          botId: "c1",
+          running: true,
+          activity: thinking,
+          items: [
+            { id: "u", kind: "user", text: "faça a tampa", at: Date.now() - 60_000 },
+            { id: "s1", kind: "step", text: "Lendo chest.obj", at: Date.now() - 50_000 },
+          ],
+        },
+      },
+      // Only the chat's turn at work here (a task would take the panel next).
+      tasks: {},
+    });
+    await openChild("Texturas");
+
+    const live = () => host.querySelector<HTMLElement>('[data-testid="bot-live"]');
+    expect(live()?.dataset.phase).toBe("thinking");
+    expect(live()?.dataset.source).toBe("conversation");
+    // Fixed under the log, over the composer: never scrolled away.
+    expect(live()?.closest(".bot-chat__scroll")).toBeNull();
+    expect(live()?.querySelector('[data-testid="bot-live-thought"]')?.textContent).toBe(
+      "pensandoPlanning the chest\n\nI'm working out a polygon budget of about 800 triangles.",
+    );
+    expect(live()?.querySelector('[data-testid="bot-activity"]')?.textContent).toMatch(
+      /^pensando… 950 tokens · [45]s$/,
+    );
+    expect(live()?.querySelector('[data-testid="bot-live-stats"]')?.textContent).toMatch(
+      /^1m0[01]s no total · 1 passo · 950 tokens pensados$/,
+    );
+
+    await act(async () =>
+      emit({
+        type: "activity",
+        botId: "c1",
+        activity: {
+          text: "escrevendo tampa.py",
+          since: Date.now(),
+          phase: "writing",
+          file: "tampa.py",
+          detail: Array.from({ length: 40 }, (_, line) => `x${line} = ${line}  # linha`).join("\n"),
+        },
+      }),
+    );
+    expect(live()?.dataset.phase).toBe("writing");
+    const code = live()?.querySelector<HTMLElement>('[data-testid="bot-live-code"]');
+    expect(code?.dataset.file).toBe("tampa.py");
+    const lines = code?.querySelectorAll(".bot-live__code-line") ?? [];
+    expect(lines).toHaveLength(25);
+    expect(lines[24]?.textContent).toBe("x39 = 39  # linha");
+    expect(lines[24]?.querySelector(".bot-code--comment")?.textContent).toBe("# linha");
+    // A file written counts; the thinking that ended stays counted.
+    expect(live()?.querySelector('[data-testid="bot-live-stats"]')?.textContent).toContain("1 arquivo");
+    expect(live()?.querySelector('[data-testid="bot-live-stats"]')?.textContent).toContain("950 tokens");
+
+    await act(async () =>
+      emit({
+        type: "activity",
+        botId: "c1",
+        activity: { text: "rodando npm test", since: Date.now(), phase: "running", detail: "npm test -- --run" },
+      }),
+    );
+    expect(live()?.dataset.phase).toBe("running");
+    expect(live()?.querySelector('[data-testid="bot-live-command"]')?.textContent).toBe("$ npm test -- --run");
+
+    // Folded, only the line stays; the choice is kept.
+    await click(live()!.querySelector<HTMLButtonElement>(".bot-live__fold")!);
+    expect(live()?.querySelector('[data-testid="bot-live-command"]')).toBeNull();
+    await click(live()!.querySelector<HTMLButtonElement>(".bot-live__fold")!);
+    expect(live()?.querySelector('[data-testid="bot-live-command"]')).not.toBeNull();
+
+    // The turn ends: the panel goes.
+    await act(async () =>
+      emit({
+        type: "conversation",
+        conversation: { botId: "c1", running: false, items: [] },
+      }),
+    );
+    expect(live()).toBeNull();
+  });
+
+  it("shows a child's task live in its chat", async () => {
+    await render({
+      ...TEAM,
+      conversations: {
+        ...TEAM.conversations,
+        c1: { botId: "c1", running: false, items: [{ id: "dl", kind: "delegation", taskId: "t1", at: 3 }] },
+      },
+      tasks: {
+        t1: {
+          ...TEAM.tasks.t1,
+          activity: { text: "gerando imagem", since: Date.now(), phase: "image" },
+        },
+      },
+    });
+    await openChild("Texturas");
+
+    const live = host.querySelector<HTMLElement>('[data-testid="bot-live"]');
+    expect(live?.dataset.source).toBe("task");
+    expect(live?.dataset.phase).toBe("image");
+    expect(live?.querySelector('[data-testid="bot-live-image"]')).not.toBeNull();
+    // 4 steps of the task so far, its 2 files.
+    expect(live?.querySelector('[data-testid="bot-live-stats"]')?.textContent).toMatch(/4 passos/);
+  });
+
+  it("draws thoughts and command output in the log, under their task", async () => {
+    await render({
+      ...TEAM,
+      conversations: {
+        ...TEAM.conversations,
+        c1: {
+          botId: "c1",
+          running: false,
+          items: [
+            { id: "dl", kind: "delegation", taskId: "t1", at: 3 },
+            { id: "h1", kind: "thought", text: "**Plan**\n\nSplit the budget.", at: 4, taskId: "t1" },
+            { id: "h2", kind: "thought", text: "UVs next.", at: 5, taskId: "t1" },
+            { id: "h3", kind: "thought", text: "Then the lid.", at: 6, taskId: "t1" },
+            {
+              id: "o1",
+              kind: "output",
+              text: Array.from({ length: 9 }, (_, line) => `linha ${line + 1}`).join("\n"),
+              label: "npm test",
+              exitCode: 1,
+              at: 7,
+              taskId: "t1",
+            },
+            { id: "h4", kind: "thought", text: "A direct one.", at: 8 },
+            { id: "o2", kind: "output", text: "ok", label: "python gera.py", exitCode: 0, at: 9 },
+          ],
+        },
+      },
+    });
+    await openChild("Texturas");
+
+    const log = host.querySelector(".bot-task-block__log")!;
+    // Three thoughts in a row fold into one line, the newest showing.
+    const toggle = log.querySelector<HTMLButtonElement>(".bot-thoughts__toggle")!;
+    expect(toggle.textContent).toBe("3 pensamentosThen the lid.");
+    const thoughts = log.querySelectorAll('[data-testid="chat-item"][data-kind="thought"]');
+    expect(Array.from(thoughts).map((item) => item.getAttribute("data-task-id"))).toEqual(["t1", "t1", "t1"]);
+    await click(toggle);
+    const first = log.querySelector<HTMLButtonElement>('[data-kind="thought"] .bot-thought__text')!;
+    expect(first.textContent).toBe("Plan Split the budget.");
+    await click(first);
+    expect(log.querySelector('[data-kind="thought"] .bot-thought__full strong')?.textContent).toBe("Plan");
+
+    // The failing command: its code in red, its last 6 lines, all on request.
+    const failed = log.querySelector<HTMLElement>('[data-testid="chat-item"][data-kind="output"]')!;
+    expect(failed.dataset.exitCode).toBe("1");
+    expect(failed.querySelector(".bot-output__label")?.textContent).toBe("npm test");
+    expect(failed.querySelector(".bot-output__exit--fail")?.textContent).toBe("código 1");
+    expect(failed.querySelector(".bot-output__body")?.textContent).toBe(
+      ["linha 4", "linha 5", "linha 6", "linha 7", "linha 8", "linha 9"].join("\n"),
+    );
+    await click(failed.querySelector<HTMLButtonElement>(".bot-output__more")!);
+    expect(failed.querySelector(".bot-output__body")?.textContent?.split("\n")).toHaveLength(9);
+
+    // Outside the task: a single thought, a passing command.
+    const loose = Array.from(host.querySelectorAll<HTMLElement>('[data-testid="chat-item"]')).filter(
+      (item) => !item.closest(".bot-task-block"),
+    );
+    expect(loose.map((item) => item.dataset.kind)).toEqual(["thought", "output"]);
+    expect(loose[1].querySelector(".bot-output__exit--ok")?.textContent).toBe("código 0");
+  });
+
+  it("shows the master what its team is doing now, and takes it to a bot", async () => {
+    await render({
+      ...TEAM,
+      tasks: {
+        ...TEAM.tasks,
+        t1: {
+          ...TEAM.tasks.t1,
+          startedAt: Date.now() - 125_000,
+          activity: {
+            text: "pensando… 2 mil tokens",
+            since: Date.now() - 5_000,
+            phase: "thinking",
+            tokens: 2000,
+            detail: "Okay, the lid hinges on the back. I'm working out the polygon budget for it",
+          },
+        },
+        t2: {
+          ...TEAM.tasks.t1,
+          id: "t2",
+          botId: "m1",
+          botName: "Ajudante",
+          startedAt: Date.now() - 30_000,
+          activity: { text: "escrevendo heroi.py", since: Date.now(), phase: "writing", file: "heroi.py", detail: "x = 1" },
+        },
+        t3: { ...TEAM.tasks.t1, id: "t3", status: "done", botName: "Velha" },
+      },
+    });
+
+    const panel = host.querySelector('[data-testid="team-live"]')!;
+    expect(panel.textContent).toContain("Time agora");
+    const rows = Array.from(panel.querySelectorAll<HTMLElement>('[data-testid="team-live-row"]'));
+    expect(rows.map((row) => [row.dataset.botName, row.dataset.phase])).toEqual([
+      ["Texturas", "thinking"],
+      ["Ajudante", "writing"],
+    ]);
+    expect(rows[0].querySelector(".team-live__text")?.textContent).toBe(
+      "I'm working out the polygon budget for it",
+    );
+    expect(rows[0].querySelector(".team-live__time")?.textContent).toMatch(/^2m0[56]s$/);
+    expect(rows[1].querySelector(".team-live__text")?.textContent).toBe("heroi.py");
+
+    await click(rows[0]);
+    expect(useBotsStore.getState().selectedBotId).toBe("c1");
+    expect(host.querySelector(".bot-chat h2")?.textContent).toBe("Texturas");
+    // A child's chat has no team panel.
+    expect(host.querySelector('[data-testid="team-live"]')).toBeNull();
   });
 });

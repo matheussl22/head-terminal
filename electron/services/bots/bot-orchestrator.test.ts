@@ -492,6 +492,7 @@ describe("BotOrchestrator", () => {
     let waitAnswer = "";
     let afterStep: any = null;
     let atStop: any = null;
+    let owedAnswer = "";
     launcher.queue(
       async (request, control) => {
         const config = argAfter(request.args, "--mcp-config");
@@ -505,6 +506,10 @@ describe("BotOrchestrator", () => {
         waitAnswer = wait.result.content[0].text;
         afterStep = await hook(settings, "PostToolUse");
         atStop = await hook(settings, "Stop");
+        // Back to waiting without a word to the user: held to answer first.
+        const owed = await rpc(config, "tools/call", { name: "wait_for_tasks", arguments: {} });
+        owedAnswer = owed.result.content[0].text;
+        control.line({ type: "assistant", message: { content: [{ type: "text", text: "Anotado: tons de cinza." }] } });
         releaseChild();
         await rpc(config, "tools/call", { name: "wait_for_tasks", arguments: {} });
         control.line({ type: "result", is_error: false, result: "ok" });
@@ -532,6 +537,9 @@ describe("BotOrchestrator", () => {
     expect(waitAnswer).toContain("chegou mensagem nova");
     expect(afterStep.hookSpecificOutput.additionalContext).toContain("e use tons de cinza");
     expect(atStop).toEqual({});
+    expect(owedAnswer).toContain("Antes de esperar");
+    expect(owedAnswer).toContain('"e use tons de cinza"');
+    expect(owedAnswer).toContain("Texturas — ainda trabalhando");
     const state = await orchestrator.getState();
     items = state.conversations[master.id].items;
     expect(items.find((item) => item.kind === "user" && item.text === "e use tons de cinza")).toMatchObject({ pending: false });
@@ -709,6 +717,58 @@ describe("BotOrchestrator", () => {
     expect(answers[4]).toContain("Use a ferramenta Read");
     expect(answers[5]).toMatch(/^ERRO Nenhuma aba de navegador/u);
     expect(captures).toEqual([["5173", 1_000], ["nada", 2_000]]);
+  });
+
+  it("lets the user watch a bot think, write and run, live in its chat", async () => {
+    await orchestrator.saveBot(master);
+    await orchestrator.saveBot({ ...texturas, engine: "claude", accountId: "default", name: "Modelagem" });
+    const stream = (event: unknown) => ({ type: "stream_event", event });
+    launcher.queue(
+      async (request, control) => {
+        await rpc(argAfter(request.args, "--mcp-config"), "tools/call", {
+          name: "delegate_task",
+          arguments: { bot: "Modelagem", task: "um cubo" },
+        });
+        control.line({ type: "result", is_error: false, result: "ok" });
+        control.close(0);
+      },
+      async (request, control) => {
+        // Thinking summaries are on for every Claude run.
+        const settings = JSON.parse(await readFile(argAfter(request.args, "--settings"), "utf8"));
+        expect(settings).toEqual({ showThinkingSummaries: true });
+        control.line(stream({ type: "content_block_start", content_block: { type: "thinking" } }));
+        // A real stretch of thinking lasts seconds: past the stream window.
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        control.line(stream({ type: "content_block_delta", delta: { type: "thinking_delta", thinking: "Planning the cube." } }));
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        control.line(stream({ type: "content_block_stop" }));
+        control.line(stream({ type: "content_block_start", content_block: { type: "tool_use", id: "b1", name: "Bash" } }));
+        control.line(stream({ type: "content_block_delta", delta: { type: "input_json_delta", partial_json: '{"command":"python cubo.py"}' } }));
+        control.line(stream({ type: "content_block_stop" }));
+        // The command runs for a while before its output comes back.
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        control.line({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "b1", content: "8 vértices\nok" }] } });
+        control.line({ type: "assistant", message: { content: [{ type: "text", text: "Feito." }] } });
+        control.close(0);
+      },
+    );
+    events.length = 0;
+    await orchestrator.send(master.id, "faça um cubo");
+    await idle(master.id);
+
+    const state = await orchestrator.getState();
+    const [task] = Object.values(state.tasks);
+    const child = state.conversations[texturas.id].items.filter((item) => "taskId" in item && item.taskId === task.id);
+    // (The step of the command comes from Claude's whole message, which this
+    // stand-in does not send; the stream alone gives thought and output.)
+    expect(child.map((item) => item.kind)).toEqual(["delegation", "thought", "output", "assistant"]);
+    expect(child[1]).toMatchObject({ text: "Planning the cube." });
+    expect(child[2]).toMatchObject({ text: "8 vértices\nok", label: "python cubo.py", exitCode: 0 });
+    // The live view saw the thought and the command, with their content.
+    const live = events.filter((event): event is Extract<BotsEvent, { type: "activity" }> => event.type === "activity" && event.taskId === task.id);
+    expect(live.some((event) => event.activity?.phase === "thinking" && event.activity.detail === "Planning the cube.")).toBe(true);
+    expect(live.some((event) => event.activity?.phase === "running" && event.activity.detail === "python cubo.py")).toBe(true);
+    expect(live.at(-1)?.activity).toBeNull();
   });
 
   it("starts no delegation once the master was stopped", async () => {

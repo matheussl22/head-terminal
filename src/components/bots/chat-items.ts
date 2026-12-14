@@ -1,29 +1,45 @@
 import type { BotChatItem, BotTask } from "../../types/bots";
 
 type StepItem = Extract<BotChatItem, { kind: "step" }>;
+export type ThoughtItem = Extract<BotChatItem, { kind: "thought" }>;
 
 export type ChatRow =
-  | { kind: "item"; item: Exclude<BotChatItem, StepItem> }
+  | { kind: "item"; item: Exclude<BotChatItem, StepItem | ThoughtItem> }
   /** Consecutive steps of a bot, folded into one dim line. */
-  | { kind: "steps"; id: string; steps: StepItem[] };
+  | { kind: "steps"; id: string; steps: StepItem[] }
+  /** Consecutive stretches of thinking, folded the same way ("3
+   * pensamentos"). */
+  | { kind: "thoughts"; id: string; thoughts: ThoughtItem[] };
 
 /** The conversation as it is drawn: a run of the bot's own tool steps
- * reads as one line ("3 passos") instead of a column of greyed text. */
+ * reads as one line ("3 passos") instead of a column of greyed text, and a
+ * run of thoughts as one ("3 pensamentos"). */
 export function groupChatItems(items: readonly BotChatItem[]): ChatRow[] {
   const rows: ChatRow[] = [];
   for (const item of items) {
+    const last = rows[rows.length - 1];
     if (item.kind === "step") {
-      const last = rows[rows.length - 1];
       if (last?.kind === "steps") {
         last.steps.push(item);
       } else {
         rows.push({ kind: "steps", id: item.id, steps: [item] });
+      }
+    } else if (item.kind === "thought") {
+      if (last?.kind === "thoughts") {
+        last.thoughts.push(item);
+      } else {
+        rows.push({ kind: "thoughts", id: item.id, thoughts: [item] });
       }
     } else {
       rows.push({ kind: "item", item });
     }
   }
   return rows;
+}
+
+/** The key a row is drawn under: its first item's id. */
+export function chatRowKey(row: ChatRow): string {
+  return row.kind === "item" ? row.item.id : row.id;
 }
 
 type DelegationItem = Extract<BotChatItem, { kind: "delegation" }>;

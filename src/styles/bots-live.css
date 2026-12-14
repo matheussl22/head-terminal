@@ -1,0 +1,706 @@
+/* Bots at work, live: the "Ao vivo" panel over the composer, "Time agora"
+   in a master's chat, and the log's thoughts and command output. Grafite:
+   hairlines and the surfaces of the terminal, green for work going on (the
+   status color the rest of the app already uses for it), no accent — the
+   composer below keeps that. Tokens only. */
+
+/* Over the composer, in the same column as the log. */
+.bot-chat__live {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 0 20px 8px;
+}
+
+/* Ao vivo */
+
+.bot-live {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--surface-sidebar);
+  animation: bot-live-in 160ms ease-out both;
+}
+
+@keyframes bot-live-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.bot-live__head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 7px 8px 7px 10px;
+}
+
+.bot-live__now {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.bot-live__now .bot-activity {
+  color: var(--text-primary);
+  font-size: var(--font-sm);
+}
+
+/* The header already moves (the avatar): the line's own dot rests. */
+.bot-live__now .bot-activity__dot {
+  display: none;
+}
+
+.bot-live__stats {
+  overflow: hidden;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bot-live__fold {
+  flex: none;
+  transition: transform var(--transition-fast);
+}
+
+.bot-live__fold--folded {
+  transform: rotate(-90deg);
+}
+
+/* The avatar and what it does in each phase. */
+.bot-live__avatar {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--border-strong);
+  border-radius: 50%;
+  background: var(--bg-3);
+  color: var(--text-secondary);
+}
+
+.bot-live__avatar::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border: 1.5px solid transparent;
+  border-radius: 50%;
+  pointer-events: none;
+}
+
+/* Thinking: it breathes. */
+.bot-live__avatar--thinking::after {
+  border-color: var(--status-working);
+  animation: bot-live-breathe 2.4s ease-in-out infinite;
+}
+
+@keyframes bot-live-breathe {
+  0%,
+  100% {
+    opacity: 0.15;
+    transform: scale(0.92);
+  }
+
+  50% {
+    opacity: 0.7;
+    transform: scale(1.06);
+  }
+}
+
+/* Running a command, making an image: a ring that turns. */
+.bot-live__avatar--running::after,
+.bot-live__avatar--image::after {
+  border-color: var(--border-default);
+  border-top-color: var(--status-working);
+  animation: spin 0.9s linear infinite;
+}
+
+.bot-live__avatar--image::after {
+  animation-duration: 2.2s;
+}
+
+/* Anything else at work: a slow, quiet pulse. */
+.bot-live__avatar--starting::after,
+.bot-live__avatar--answering::after,
+.bot-live__avatar--tool::after,
+.bot-live__avatar--waiting::after {
+  border-color: var(--status-working);
+  animation: bot-live-pulse 2s ease-in-out infinite;
+}
+
+@keyframes bot-live-pulse {
+  0%,
+  100% {
+    opacity: 0.12;
+  }
+
+  50% {
+    opacity: 0.45;
+  }
+}
+
+/* Writing: it types (three dots on its corner). */
+.bot-live__typing {
+  position: absolute;
+  right: -6px;
+  bottom: -3px;
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px 3px;
+  border: 1px solid var(--border-default);
+  border-radius: 999px;
+  background: var(--surface-elevated);
+}
+
+.bot-live__typing i {
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: var(--status-working);
+  animation: bot-live-type 0.9s ease-in-out infinite;
+}
+
+.bot-live__typing i:nth-child(2) {
+  animation-delay: 0.12s;
+}
+
+.bot-live__typing i:nth-child(3) {
+  animation-delay: 0.24s;
+}
+
+@keyframes bot-live-type {
+  0%,
+  60%,
+  100% {
+    transform: none;
+    opacity: 0.4;
+  }
+
+  30% {
+    transform: translateY(-2px);
+    opacity: 1;
+  }
+}
+
+/* A caret at the end of what is being thought or typed. */
+.bot-live__caret {
+  display: inline-block;
+  width: 6px;
+  height: 1em;
+  margin-left: 1px;
+  vertical-align: text-bottom;
+  background: var(--text-secondary);
+  animation: bot-live-caret 1s steps(1) infinite;
+}
+
+@keyframes bot-live-caret {
+  50% {
+    opacity: 0;
+  }
+}
+
+.bot-live__label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+/* Thinking: the summary as it streams, five lines tall, older text fading
+   out at the top. */
+.bot-live__thought {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 12px 10px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.bot-live__thought-text {
+  max-height: calc(5 * 1.55em);
+  overflow-y: auto;
+  color: var(--text-secondary);
+  font-size: var(--font-sm);
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  /* A mask: only its alpha counts. */
+  mask-image: linear-gradient(to bottom, transparent 0, black 1.4em);
+  scrollbar-width: none;
+}
+
+/* Writing: the end of the file, as it is typed. */
+.bot-live__code {
+  border-top: 1px solid var(--border-subtle);
+  background: var(--surface-terminal);
+}
+
+.bot-live__file {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--font-xs);
+}
+
+.bot-live__file span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bot-live__code-body {
+  max-height: 232px;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+
+.bot-live__code-body pre {
+  margin: 0;
+  padding: 8px 12px;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 16px;
+  tab-size: 4;
+}
+
+.bot-live__code-line {
+  display: block;
+  min-height: 16px;
+  white-space: pre;
+}
+
+.bot-code--string {
+  color: var(--text-primary);
+}
+
+.bot-code--number {
+  color: color-mix(in srgb, var(--status-waiting) 65%, var(--text-primary));
+}
+
+.bot-code--comment {
+  color: var(--text-muted);
+  font-style: italic;
+}
+
+/* Running: a terminal's prompt and the command, with a spinner. */
+.bot-live__terminal {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--surface-terminal);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: var(--font-xs);
+}
+
+.bot-live__terminal code {
+  display: -webkit-box;
+  min-width: 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+.bot-live__prompt {
+  color: var(--status-working);
+}
+
+.bot-live__spinner {
+  flex: none;
+  width: 11px;
+  height: 11px;
+  margin-top: 2px;
+  border: 1.5px solid var(--border-strong);
+  border-top-color: var(--status-working);
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+
+/* Making an image: a tile with light passing over it. */
+.bot-live__image {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: var(--font-xs);
+}
+
+.bot-live__canvas {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background:
+    linear-gradient(
+      110deg,
+      transparent 30%,
+      color-mix(in srgb, var(--text-primary) 10%, transparent) 50%,
+      transparent 70%
+    )
+    0 0 / 250% 100%,
+    var(--bg-3);
+  animation: bot-live-shimmer 1.8s ease-in-out infinite;
+}
+
+@keyframes bot-live-shimmer {
+  from {
+    background-position: 120% 0, 0 0;
+  }
+
+  to {
+    background-position: -120% 0, 0 0;
+  }
+}
+
+/* Time agora */
+
+.team-live {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--surface-sidebar);
+  animation: bot-live-in 160ms ease-out both;
+}
+
+.team-live__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px 4px;
+}
+
+.team-live__title {
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.team-live__count {
+  color: var(--text-muted);
+  font-size: 10px;
+}
+
+/* Four rows show; more scroll. */
+.team-live__list {
+  max-height: calc(4 * 30px);
+  margin: 0;
+  padding: 0 4px 4px;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.team-live__row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  height: 30px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: var(--font-xs);
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--transition-fast);
+}
+
+.team-live__row:hover {
+  background: var(--bg-3);
+  color: var(--text-primary);
+}
+
+.team-live__avatar {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border: 1px solid var(--border-default);
+  border-radius: 50%;
+  background: var(--bg-3);
+}
+
+/* At work: a green dot on the avatar, breathing. */
+.team-live__avatar::after {
+  content: "";
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 6px;
+  height: 6px;
+  border: 1.5px solid var(--surface-sidebar);
+  border-radius: 50%;
+  background: var(--status-working);
+  animation: bot-activity-pulse 1.4s ease-in-out infinite;
+}
+
+.team-live__name {
+  flex: none;
+  max-width: 30%;
+  overflow: hidden;
+  color: var(--text-primary);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bot-phase-icon {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  color: var(--text-muted);
+}
+
+.team-live__text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.team-live__row--running .team-live__text,
+.team-live__row--writing .team-live__text {
+  font-family: var(--font-mono);
+}
+
+.team-live__time {
+  flex: none;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Thoughts in the log: dim, a speech balloon, two lines at most. */
+.bot-thought {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+  color: var(--text-muted);
+  font-size: var(--font-xs);
+  line-height: 1.5;
+}
+
+.bot-thought__icon {
+  flex: none;
+  margin-top: 2px;
+}
+
+.bot-thought__text {
+  display: -webkit-box;
+  min-width: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-style: italic;
+  text-align: left;
+  cursor: pointer;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.bot-thought__text:hover {
+  color: var(--text-secondary);
+}
+
+.bot-thought__full {
+  min-width: 0;
+  color: var(--text-secondary);
+}
+
+.bot-thought__full .bot-md {
+  font-size: var(--font-xs);
+}
+
+.bot-thought__less {
+  margin-top: 2px;
+  font-size: var(--font-xs);
+}
+
+/* Just left the live panel: it slides in where the eye follows it. */
+.bot-thought--fresh {
+  animation: bot-live-in 220ms ease-out both;
+}
+
+.bot-thoughts {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  color: var(--text-muted);
+  font-size: var(--font-xs);
+}
+
+.bot-thoughts__toggle .bot-steps__line {
+  font-style: italic;
+}
+
+.bot-thoughts--open .bot-steps__chevron {
+  transform: rotate(90deg);
+}
+
+.bot-thoughts__list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-left: 10px;
+  border-left: 1px solid var(--border-subtle);
+}
+
+.bot-thoughts__list[hidden] {
+  display: none;
+}
+
+/* Command output in the log: a small terminal. */
+.bot-output {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--surface-terminal);
+}
+
+.bot-output__head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--text-muted);
+  font-size: var(--font-xs);
+}
+
+.bot-output__label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bot-output__exit {
+  flex: none;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 16px;
+}
+
+.bot-output__exit--ok {
+  background: var(--status-working-subtle);
+  color: var(--status-working);
+}
+
+.bot-output__exit--fail {
+  background: var(--status-error-subtle);
+  color: var(--status-error);
+}
+
+.bot-output__body {
+  margin: 0;
+  padding: 6px 8px;
+  overflow-x: auto;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 15px;
+  white-space: pre;
+}
+
+.bot-output--open .bot-output__body {
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.bot-output__more {
+  display: block;
+  padding: 2px 8px 5px;
+  font-size: var(--font-xs);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  /* Still: the ring stays lit, the caret solid, the tile plain. What the
+     phase is still reads from the text and the icon. */
+  .bot-live,
+  .team-live,
+  .bot-thought--fresh {
+    animation: none;
+  }
+
+  .bot-live__avatar::after,
+  .bot-live__typing i,
+  .bot-live__caret,
+  .bot-live__spinner,
+  .bot-live__canvas,
+  .team-live__avatar::after {
+    animation: none;
+  }
+
+  .bot-live__avatar--thinking::after,
+  .bot-live__avatar--starting::after,
+  .bot-live__avatar--answering::after,
+  .bot-live__avatar--tool::after,
+  .bot-live__avatar--waiting::after {
+    opacity: 0.45;
+  }
+
+  .bot-live__fold,
+  .team-live__row {
+    transition: none;
+  }
+}

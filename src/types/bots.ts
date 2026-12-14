@@ -137,7 +137,32 @@ export interface BotActivity {
   text: string;
   /** When this activity began (the UI shows the time since). */
   since: number;
+  /** What kind of work it is, for the live view to draw it. */
+  phase?: BotActivityPhase;
+  /**
+   * The live content of the phase, streamed as it grows (at most ~1 500
+   * characters, the newest end):
+   * - thinking: the summary of what the bot is thinking right now (Claude
+   *   streams it as it thinks; it comes in English);
+   * - writing: the end of the file being written, as it is typed;
+   * - running: the command.
+   */
+  detail?: string;
+  /** writing: the file's name. */
+  file?: string;
+  /** thinking: tokens thought so far in this stretch. */
+  tokens?: number;
 }
+
+export type BotActivityPhase =
+  | "starting"
+  | "thinking"
+  | "answering"
+  | "writing"
+  | "running"
+  | "tool"
+  | "image"
+  | "waiting";
 
 /**
  * One line of a bot's chat. In a child's chat, the work its master handed it
@@ -159,6 +184,21 @@ export type BotChatItem =
   | { id: string; kind: "files"; files: BotFileOutput[]; at: number; taskId?: string }
   /** The master delegated: the card reads the task from `BotsState.tasks`. */
   | { id: string; kind: "delegation"; taskId: string; at: number }
+  /** What the bot thought, summarized, once that stretch of thinking ended
+   * (Claude, with thinking summaries on; in English). */
+  | { id: string; kind: "thought"; text: string; at: number; taskId?: string }
+  /** The end of a command's output (a build, a test, a script): what a
+   * terminal would have shown. */
+  | {
+      id: string;
+      kind: "output";
+      text: string;
+      at: number;
+      taskId?: string;
+      /** The command, shortened. */
+      label?: string;
+      exitCode?: number | null;
+    }
   /** `auth`: the bot's own account needs a login. */
   | { id: string; kind: "error"; text: string; at: number; auth?: BotAuthRequired; taskId?: string }
   /** App notices: "Nova conversa", "Interrompido". */

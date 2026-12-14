@@ -1,6 +1,7 @@
 import path from "node:path";
 
 import { msg } from "../../../src/i18n";
+import type { BotActivityPhase } from "../../../src/types/bots";
 
 /**
  * One stdout line of `claude -p --output-format stream-json --verbose` or
@@ -25,7 +26,20 @@ export type AgentLineEvent =
   /** What the agent is doing right now, between two visible steps:
    * thinking, writing a file, writing its answer. `category` tells a new
    * activity from an update of the same one (more thinking tokens). */
-  | { kind: "activity"; text: string; category: ActivityCategory };
+  | {
+      kind: "activity";
+      text: string;
+      category: ActivityCategory;
+      /** For the live view (src/types/bots.ts BotActivity). */
+      phase?: BotActivityPhase;
+      detail?: string;
+      file?: string;
+      tokens?: number;
+    }
+  /** A stretch of thinking ended: its summary, whole. */
+  | { kind: "thought"; text: string }
+  /** A command finished: the end of what it printed. */
+  | { kind: "output"; text: string; label?: string; exitCode?: number | null };
 
 export type ActivityCategory = "thinking" | "tool" | "writing" | "other";
 
@@ -140,54 +154,270 @@ const PARTIAL_FIELDS = ["file_path", "notebook_path", "command", "description", 
  * message is writing, as `activity` events, so a turn that thinks for
  * minutes shows it is alive. Keeps the tool input streamed so far.
  */
+/** How much live content an activity carries: the newest end. */
+const LIVE_DETAIL_MAX = 1_500;
+/** What a command's output keeps for the chat: its end. */
+const OUTPUT_MAX_CHARS = 4_000;
+const OUTPUT_MAX_LINES = 80;
+const SHELL_TOOLS = new Set(["Bash", "PowerShell"]);
+/** The field of each writing tool whose value is the text being written. */
+const WRITTEN_FIELD: Record<string, string> = {
+  Write: "content",
+  Edit: "new_string",
+  MultiEdit: "new_string",
+  NotebookEdit: "new_source",
+};
+
+function tail(text: string, max: number): string {
+  return text.length > max ? text.slice(text.length - max) : text;
+}
+
+/** The end of a command's output, as a terminal would leave it on screen. */
+export function outputTail(text: string): string {
+  const lines = text.replace(/\r\n?/gu, "\n").replace(/\s+$/u, "").split("\n");
+  return tail(lines.slice(-OUTPUT_MAX_LINES).join("\n"), OUTPUT_MAX_CHARS);
+}
+
+/**
+ * A shell command that writes a file from a here-document: the file (when
+ * its redirect names one) and the text typed so far. Null for any other
+ * command.
+ */
+export function shellHeredoc(command: string): { file?: string; body: string } | null {
+  const marker = /<<-?\s*['"]?([A-Za-z_][\w-]*)['"]?/u.exec(command);
+  if (!marker) return null;
+  const lineEnd = command.indexOf("\n", marker.index);
+  const head = command.slice(0, lineEnd === -1 ? command.length : lineEnd);
+  const target = /(?:>|\btee\s+(?:-a\s+)?)\s*["']?([^\s"'<>|;&]+\.[A-Za-z0-9]+)["']?/u.exec(head.replace(/<<-?\s*['"]?[\w-]+['"]?/u, ""));
+  let body = lineEnd === -1 ? "" : command.slice(lineEnd + 1);
+  const end = body.search(new RegExp(`^${marker[1]}\\s*$`, "mu"));
+  if (end !== -1) body = body.slice(0, end);
+  return { ...(target ? { file: path.basename(target[1].replace(/\\/gu, "/")) } : {}), body };
+}
+
+/**
+ * The value of `"key": "…` in a JSON object still being streamed, decoded
+ * as far as it has arrived (the string may not be closed yet); null until
+ * the key shows up.
+ */
+export function partialJsonString(partial: string, key: string): string | null {
+  // The last one: a MultiEdit streams several edits, the newest at the end.
+  // (A key inside a string value is escaped — \"key\" — and never matches.)
+  let start: RegExpExecArray | null = null;
+  const pattern = new RegExp(`"${key}"\\s*:\\s*"`, "gu");
+  for (let match = pattern.exec(partial); match; match = pattern.exec(partial)) start = match;
+  if (!start) return null;
+  let out = "";
+  for (let index = start.index + start[0].length; index < partial.length; index += 1) {
+    const char = partial[index];
+    if (char === '"') return out;
+    if (char !== "\\") {
+      out += char;
+      continue;
+    }
+    const next = partial[index + 1];
+    if (next === undefined) break;
+    if (next === "u") {
+      const hex = partial.slice(index + 2, index + 6);
+      if (hex.length < 4) break;
+      out += String.fromCharCode(Number.parseInt(hex, 16));
+      index += 5;
+      continue;
+    }
+    out += { n: "\n", t: "\t", r: "", b: "", f: "", '"': '"', "\\": "\\", "/": "/" }[next] ?? next;
+    index += 1;
+  }
+  return out;
+}
+
+/**
+ * A Claude stream parser that also reads the partial messages
+ * (`--include-partial-messages`), so a turn that works for minutes between
+ * two visible steps keeps showing what it does:
+ * - thinking: the summary Claude streams as it thinks (with
+ *   `showThinkingSummaries` on), and a `thought` when that stretch ends;
+ * - its answer as it types it;
+ * - a file being written (Write/Edit), its content growing;
+ * - a command, and then the end of its output.
+ */
 export function createClaudeParser(): (line: string) => AgentLineEvent[] {
-  let tool: { name: string; input: string; shown: string } | null = null;
+  let block: "thinking" | "text" | "tool" | null = null;
+  let thinking = "";
+  let tokens: number | undefined;
+  let answer = "";
+  let tool: { id: string; name: string; input: string; shown: string } | null = null;
+  /** Shell commands by tool_use id, for the output that comes back later. */
+  const commands = new Map<string, string>();
+
+  const thinkingActivity = (): AgentLineEvent => ({
+    kind: "activity",
+    text: msg.main.bots.activity.thinking(tokens === undefined ? null : compactCount(tokens)),
+    category: "thinking",
+    phase: "thinking",
+    ...(thinking.trim() ? { detail: tail(thinking, LIVE_DETAIL_MAX) } : {}),
+    ...(tokens === undefined ? {} : { tokens }),
+  });
+
+  const toolActivity = (current: { name: string; input: string }, step: string): AgentLineEvent => {
+    const field = WRITTEN_FIELD[current.name];
+    if (field) {
+      // Only a whole path: half of one would read as another file.
+      const file = scanJsonString(current.input, "file_path") ?? scanJsonString(current.input, "notebook_path");
+      // An edit types the old text first, then the new one: show whichever
+      // is being typed.
+      const written = partialJsonString(current.input, field)
+        ?? (field === "new_string" ? partialJsonString(current.input, "old_string") : null);
+      return {
+        kind: "activity",
+        text: step,
+        category: "tool",
+        phase: "writing",
+        ...(file ? { file: path.basename(file) } : {}),
+        ...(written ? { detail: tail(written, LIVE_DETAIL_MAX) } : {}),
+      };
+    }
+    if (SHELL_TOOLS.has(current.name)) {
+      const command = partialJsonString(current.input, "command");
+      // A file written through the shell (cat > x.py <<'EOF' …) is writing,
+      // not a command: show its text as it is typed.
+      const heredoc = command ? shellHeredoc(command) : null;
+      if (heredoc) {
+        return {
+          kind: "activity",
+          text: step,
+          category: "tool",
+          phase: "writing",
+          ...(heredoc.file ? { file: heredoc.file } : {}),
+          ...(heredoc.body ? { detail: tail(heredoc.body, LIVE_DETAIL_MAX) } : {}),
+        };
+      }
+      return { kind: "activity", text: step, category: "tool", phase: "running", ...(command ? { detail: tail(command, 400) } : {}) };
+    }
+    return { kind: "activity", text: step, category: "tool", phase: "tool" };
+  };
+
   return (line) => {
     const event = parseJson(line);
     if (!event) return [];
     // Subagents stream through the same pipe; only the bot itself counts.
     if (typeof event.parent_tool_use_id === "string" && event.parent_tool_use_id) return [];
+
     if (event.type === "system" && event.subtype === "thinking_tokens") {
-      const tokens = typeof event.estimated_tokens === "number" ? compactCount(event.estimated_tokens) : null;
-      return [{ kind: "activity", text: msg.main.bots.activity.thinking(tokens), category: "thinking" }];
+      if (typeof event.estimated_tokens === "number") tokens = event.estimated_tokens;
+      return [thinkingActivity()];
     }
+
+    // A tool's result: a shell command's output goes to the chat.
+    if (event.type === "user") {
+      const message = event.message as { content?: unknown } | undefined;
+      const parts = Array.isArray(message?.content) ? message.content : [];
+      const out: AgentLineEvent[] = [];
+      for (const part of parts) {
+        const result = part as { type?: unknown; tool_use_id?: unknown; content?: unknown; is_error?: unknown };
+        if (result?.type !== "tool_result" || typeof result.tool_use_id !== "string") continue;
+        const command = commands.get(result.tool_use_id);
+        if (command === undefined) continue;
+        commands.delete(result.tool_use_id);
+        const text = typeof result.content === "string"
+          ? result.content
+          : Array.isArray(result.content)
+            ? result.content
+                .map((piece) => (piece && typeof (piece as { text?: unknown }).text === "string" ? (piece as { text: string }).text : ""))
+                .join("\n")
+            : "";
+        if (!text.trim()) continue;
+        const exit = /exit code[:\s]+(-?\d+)/iu.exec(text);
+        out.push({
+          kind: "output",
+          text: outputTail(text),
+          ...(command ? { label: shorten(command, 120) } : {}),
+          exitCode: exit ? Number(exit[1]) : result.is_error === true ? 1 : 0,
+        });
+      }
+      return out;
+    }
+
     if (event.type !== "stream_event") return parseClaudeLine(line);
     const stream = event.event && typeof event.event === "object" ? (event.event as Record<string, unknown>) : {};
+
     if (stream.type === "content_block_start") {
-      const block = stream.content_block && typeof stream.content_block === "object"
+      const started = stream.content_block && typeof stream.content_block === "object"
         ? (stream.content_block as Record<string, unknown>)
         : {};
-      if (block.type === "thinking") {
-        tool = null;
-        return [{ kind: "activity", text: msg.main.bots.activity.thinking(null), category: "thinking" }];
+      tool = null;
+      if (started.type === "thinking") {
+        block = "thinking";
+        thinking = "";
+        return [thinkingActivity()];
       }
-      if (block.type === "text") {
-        tool = null;
-        return [{ kind: "activity", text: msg.main.bots.activity.writingAnswer, category: "writing" }];
+      if (started.type === "text") {
+        block = "text";
+        answer = "";
+        return [{ kind: "activity", text: msg.main.bots.activity.writingAnswer, category: "writing", phase: "answering" }];
       }
-      if (block.type === "tool_use" && typeof block.name === "string") {
+      if (started.type === "tool_use" && typeof started.name === "string") {
+        block = "tool";
+        tool = { id: typeof started.id === "string" ? started.id : "", name: started.name, input: "", shown: "" };
         // Housekeeping tools (ToolSearch, TodoWrite, waiting) say nothing.
-        const step = describeClaudeTool(block.name, {});
-        tool = { name: block.name, input: "", shown: step ?? "" };
-        return step ? [{ kind: "activity", text: step, category: "tool" }] : [];
+        const step = describeClaudeTool(started.name, {});
+        if (!step) return [];
+        tool.shown = step;
+        return [toolActivity(tool, step)];
+      }
+      block = null;
+      return [];
+    }
+
+    if (stream.type === "content_block_delta") {
+      const delta = stream.delta && typeof stream.delta === "object" ? (stream.delta as Record<string, unknown>) : {};
+      if (block === "thinking" && delta.type === "thinking_delta" && typeof delta.thinking === "string") {
+        if (typeof delta.estimated_tokens === "number") tokens = delta.estimated_tokens;
+        if (!delta.thinking) return [];
+        thinking += delta.thinking;
+        return [thinkingActivity()];
+      }
+      if (block === "text" && delta.type === "text_delta" && typeof delta.text === "string") {
+        answer += delta.text;
+        return [{
+          kind: "activity",
+          text: msg.main.bots.activity.writingAnswer,
+          category: "writing",
+          phase: "answering",
+          detail: tail(answer, LIVE_DETAIL_MAX),
+        }];
+      }
+      if (block === "tool" && tool && delta.type === "input_json_delta" && typeof delta.partial_json === "string") {
+        tool.input = (tool.input + delta.partial_json).slice(-256 * 1024);
+        const input: Record<string, unknown> = {};
+        for (const field of PARTIAL_FIELDS) {
+          const value = scanJsonString(tool.input, field);
+          if (value) input[field] = value;
+        }
+        const step = describeClaudeTool(tool.name, input);
+        if (!step) return [];
+        tool.shown = step;
+        // Writing and commands stream their content; other tools only say
+        // when their line changes.
+        if (WRITTEN_FIELD[tool.name] || SHELL_TOOLS.has(tool.name)) return [toolActivity(tool, step)];
+        return [];
       }
       return [];
     }
-    if (stream.type === "content_block_delta" && tool) {
-      const delta = stream.delta && typeof stream.delta === "object" ? (stream.delta as Record<string, unknown>) : {};
-      if (delta.type !== "input_json_delta" || typeof delta.partial_json !== "string") return [];
-      tool.input = (tool.input + delta.partial_json).slice(0, 64 * 1024);
-      const input: Record<string, unknown> = {};
-      for (const field of PARTIAL_FIELDS) {
-        const value = scanJsonString(tool.input, field);
-        if (value) input[field] = value;
+
+    if (stream.type === "content_block_stop") {
+      const ended = block;
+      block = null;
+      if (ended === "thinking" && thinking.trim()) {
+        const text = thinking.trim();
+        thinking = "";
+        return [{ kind: "thought", text }];
       }
-      const step = describeClaudeTool(tool.name, input);
-      if (!step || step === tool.shown) return [];
-      tool.shown = step;
-      return [{ kind: "activity", text: step, category: "tool" }];
+      if (ended === "tool" && tool && SHELL_TOOLS.has(tool.name)) {
+        const command = scanJsonString(tool.input, "command") ?? partialJsonString(tool.input, "command") ?? "";
+        if (tool.id) commands.set(tool.id, command);
+      }
+      tool = null;
     }
-    if (stream.type === "content_block_stop") tool = null;
     return [];
   };
 }
@@ -333,14 +563,27 @@ export function parseCodexLine(line: string): AgentLineEvent[] {
     : undefined;
 
   if (type === "turn.started") {
-    return [{ kind: "activity", text: msg.main.bots.activity.thinking(null), category: "thinking" }];
+    return [{ kind: "activity", text: msg.main.bots.activity.thinking(null), category: "thinking", phase: "thinking" }];
   }
 
   if (type === "item.started" && item) {
     const step = codexItemStep(item);
-    if (step) return [{ kind: "step", text: step }, { kind: "activity", text: step, category: "tool" }];
+    if (step) {
+      const isCommand = item.type === "command_execution";
+      const isImage = /image/iu.test(str(item, "type")) || /image/iu.test(str(item, "kind"));
+      return [
+        { kind: "step", text: step },
+        {
+          kind: "activity",
+          text: step,
+          category: "tool",
+          phase: isCommand ? "running" : isImage ? "image" : item.type === "file_change" ? "writing" : "tool",
+          ...(isCommand ? { detail: tail(codexCommandText(item.command), 400) } : {}),
+        },
+      ];
+    }
     return item.type === "reasoning"
-      ? [{ kind: "activity", text: msg.main.bots.activity.thinking(null), category: "thinking" }]
+      ? [{ kind: "activity", text: msg.main.bots.activity.thinking(null), category: "thinking", phase: "thinking" }]
       : [];
   }
 
@@ -349,8 +592,16 @@ export function parseCodexLine(line: string): AgentLineEvent[] {
       // Codex says what it is about to do, then goes on thinking.
       return [
         { kind: "text", text: item.text },
-        { kind: "activity", text: msg.main.bots.activity.thinking(null), category: "thinking" },
+        { kind: "activity", text: msg.main.bots.activity.thinking(null), category: "thinking", phase: "thinking" },
       ];
+    }
+    if (item.type === "command_execution" && typeof item.aggregated_output === "string" && item.aggregated_output.trim()) {
+      return [{
+        kind: "output",
+        text: outputTail(item.aggregated_output),
+        label: shorten(codexCommandText(item.command), 120),
+        exitCode: typeof item.exit_code === "number" ? item.exit_code : null,
+      }];
     }
     // `type: "error"` items are warnings Codex keeps going after (an
     // unrecognized config key, a skipped MCP server): never fatal.

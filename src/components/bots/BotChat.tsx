@@ -11,6 +11,7 @@ import {
 } from "react";
 
 import { PREVIEW_SHORTCUT, VOICE_SHORTCUT } from "../../config/toolbar";
+import { liveWorkOf, runningTeamTasks } from "../../core/bots-live";
 import { openLoginTerminal } from "../../core/bots-login";
 import {
   botsErrorMessage,
@@ -36,6 +37,7 @@ import {
 } from "../../types/bots";
 import {
   IconChevronRight,
+  IconCommandLine,
   IconFolder,
   IconGallery,
   IconMic,
@@ -43,16 +45,24 @@ import {
   IconSend,
   IconSettings,
   IconStop,
+  IconThought,
   IconViewer,
   IconWarning,
 } from "../ui/Icons";
 import { botAccountLabel, needsCodexLogin, type ClaudeProfileRef } from "./bot-accounts";
 import { botModelSummary, modelLabel } from "./bot-models";
 import { BotEngineIcon } from "./BotEngineIcon";
-import { ActivityLine } from "./BotActivity";
+import { BotLive, plainThought, TeamLive } from "./BotLive";
 import { BotUsageChip } from "./BotsUsage";
 import { BotFile, BotTaskCard, type TaskShownInLog } from "./BotTaskCard";
-import { buildChatBlocks, itemTaskId, shortFolder, type ChatRow } from "./chat-items";
+import {
+  buildChatBlocks,
+  chatRowKey,
+  itemTaskId,
+  shortFolder,
+  type ChatRow,
+  type ThoughtItem,
+} from "./chat-items";
 import { Markdown } from "./Markdown";
 import { modelChoiceLabel, ModelPicker, type ModelChoice } from "./ModelPicker";
 import { appendTranscript, useComposerVoice } from "./useComposerVoice";
@@ -108,6 +118,132 @@ function StepsRow({ steps }: { steps: StepItem[] }) {
           </li>
         ))}
       </ol>
+    </div>
+  );
+}
+
+/** Whether a thought just came in: it slides into the log, so the thinking
+ * that left the live panel lands somewhere the eye can follow. */
+const FRESH_MS = 4000;
+
+/** One stretch of thinking: a dim line, two lines at most, the whole of it
+ * (with its Markdown) a click away. */
+function ThoughtLine({ thought }: { thought: ThoughtItem }) {
+  const [open, setOpen] = useState(false);
+  const fresh = Date.now() - thought.at < FRESH_MS;
+  return (
+    <div
+      {...itemAttributes(thought)}
+      className={`bot-thought${open ? " bot-thought--open" : ""}${fresh ? " bot-thought--fresh" : ""}`}
+      lang="en"
+    >
+      <IconThought size={12} className="bot-thought__icon" />
+      {open ? (
+        <div className="bot-thought__full">
+          <Markdown text={thought.text} />
+          <button
+            type="button"
+            className="bot-link-button bot-thought__less"
+            aria-expanded
+            onClick={() => setOpen(false)}
+          >
+            {msg.bots.thought.collapse}
+          </button>
+        </div>
+      ) : (
+        <button
+          type="button"
+          className="bot-thought__text"
+          title={msg.bots.thought.expand}
+          aria-expanded={false}
+          onClick={() => setOpen(true)}
+        >
+          {plainThought(thought.text).replace(/\s+/gu, " ")}
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** A run of thoughts: "3 pensamentos" and the newest, unfolding to all. */
+function ThoughtsRow({ thoughts }: { thoughts: ThoughtItem[] }) {
+  const [open, setOpen] = useState(false);
+  if (thoughts.length === 1) {
+    return <ThoughtLine thought={thoughts[0]} />;
+  }
+  const last = thoughts[thoughts.length - 1];
+  return (
+    <div className={`bot-thoughts${open ? " bot-thoughts--open" : ""}`}>
+      <button
+        type="button"
+        className="bot-steps__toggle bot-thoughts__toggle"
+        aria-expanded={open}
+        title={open ? msg.bots.thought.hide : msg.bots.thought.show}
+        onClick={() => setOpen((value) => !value)}
+      >
+        <IconChevronRight size={11} className="bot-steps__chevron" />
+        <IconThought size={12} />
+        <span className="bot-steps__count">{msg.bots.thought.count(thoughts.length)}</span>
+        {!open && (
+          <span className="bot-steps__line" lang="en">
+            {plainThought(last.text).replace(/\s+/gu, " ")}
+          </span>
+        )}
+      </button>
+      <div className="bot-thoughts__list" hidden={!open}>
+        {thoughts.map((thought) => (
+          <ThoughtLine key={thought.id} thought={thought} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** Lines of a command's output shown before "ver tudo". */
+const OUTPUT_TAIL_LINES = 6;
+
+/** Colour codes a CLI may leave in its output. */
+const ANSI = new RegExp(String.raw`\u001b\[[0-9;?]*[A-Za-z]`, "gu");
+
+/** The end of a command's output, like a small terminal: what ran, how it
+ * ended, the last lines — all of them on request. */
+function OutputItem({ item }: { item: Extract<BotChatItem, { kind: "output" }> }) {
+  const [open, setOpen] = useState(false);
+  const lines = item.text.replace(ANSI, "").replace(/\s+$/u, "").split(/\r?\n/u);
+  const hidden = Math.max(0, lines.length - OUTPUT_TAIL_LINES);
+  const shown = open ? lines : lines.slice(-OUTPUT_TAIL_LINES);
+  const code = typeof item.exitCode === "number" ? item.exitCode : null;
+  return (
+    <div
+      {...itemAttributes(item)}
+      className={`bot-output${open ? " bot-output--open" : ""}`}
+      data-exit-code={code ?? undefined}
+    >
+      <div className="bot-output__head">
+        <IconCommandLine size={12} />
+        <code className="bot-output__label" title={item.label}>
+          {item.label ?? msg.bots.output.title}
+        </code>
+        {code !== null && (
+          <span
+            className={`bot-output__exit bot-output__exit--${code === 0 ? "ok" : "fail"}`}
+            title={msg.bots.output.exitHint(code)}
+          >
+            {msg.bots.output.exit(code)}
+          </span>
+        )}
+      </div>
+      <pre className="bot-output__body">{shown.join("\n")}</pre>
+      {hidden > 0 && (
+        <button
+          type="button"
+          className="bot-link-button bot-output__more"
+          aria-expanded={open}
+          onClick={() => setOpen((value) => !value)}
+        >
+          {open ? msg.bots.output.less : msg.bots.output.more(hidden)}
+        </button>
+      )}
     </div>
   );
 }
@@ -266,17 +402,22 @@ const ChatRowView = memo(function ChatRowView({
           {item.text}
         </div>
       );
+    case "output":
+      return <OutputItem item={item} />;
     default:
       return null;
   }
 });
 
 function RowView({ row, state }: { row: ChatRow; state: BotsState }) {
-  return row.kind === "steps" ? (
-    <StepsRow steps={row.steps} />
-  ) : (
-    <ChatRowView item={row.item} state={state} />
-  );
+  switch (row.kind) {
+    case "steps":
+      return <StepsRow steps={row.steps} />;
+    case "thoughts":
+      return <ThoughtsRow thoughts={row.thoughts} />;
+    default:
+      return <ChatRowView item={row.item} state={state} />;
+  }
 }
 
 /**
@@ -311,7 +452,7 @@ function TaskBlock({
         <div className="bot-task-block__log">
           {block.rows.map((row) => (
             <RowView
-              key={row.kind === "steps" ? row.id : row.item.id}
+              key={chatRowKey(row)}
               row={row}
               state={state}
             />
@@ -516,6 +657,11 @@ export function BotChat({
     [bot.id, master, state],
   );
   const folder = projectOfBot(state, bot);
+  const work = liveWorkOf(state, bot);
+  const teamTasks = useMemo(
+    () => (master ? runningTeamTasks(state, bot.id) : []),
+    [bot.id, master, state],
+  );
 
   const draft = useBotsStore((store) => store.drafts[bot.id] ?? "");
   const setComposerDraft = useBotsStore((store) => store.setComposerDraft);
@@ -737,37 +883,24 @@ export function BotChat({
                 <TaskBlock key={block.id} block={block} state={state} />
               ) : (
                 <RowView
-                  key={block.row.kind === "steps" ? block.row.id : block.row.item.id}
+                  key={chatRowKey(block.row)}
                   row={block.row}
                   state={state}
                 />
               ),
             )
           )}
-          {/* The turn's live line: a master following its bots, a bot
-              thinking for minutes between two steps. Before main says what,
-              just that it is working. */}
-          {running &&
-            (conversation?.activity ? (
-              <div className="bot-working" role="status">
-                <ActivityLine
-                  text={conversation.activity.text}
-                  since={conversation.activity.since}
-                  testId="bot-activity"
-                />
-              </div>
-            ) : (
-              <div className="bot-working" role="status">
-                <span className="bot-working__dots" aria-hidden>
-                  <i />
-                  <i />
-                  <i />
-                </span>
-                <span>{msg.bots.chat.working}</span>
-              </div>
-            ))}
         </div>
       </div>
+
+      {/* What is happening now, over the composer while the bot (or, for a
+          master, its team) works: never scrolled away with the log. */}
+      {(work || teamTasks.length > 0) && (
+        <div className="bot-chat__live">
+          {work && <BotLive bot={bot} state={state} work={work} />}
+          {teamTasks.length > 0 && <TeamLive state={state} tasks={teamTasks} />}
+        </div>
+      )}
 
       <form
         className={`bot-composer${running ? " bot-composer--busy" : ""}`}

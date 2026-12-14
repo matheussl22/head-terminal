@@ -153,6 +153,35 @@ describe("applyBotsEvent", () => {
     expect(cleared?.tasks.t1 && "activity" in cleared.tasks.t1).toBe(false);
   });
 
+  it("carries the live fields as sent, each event replacing the last", () => {
+    const base = stateWith({
+      conversations: { m1: conversation("m1", { running: true }) },
+      tasks: { t1: task("t1", "c1", { status: "running" }) },
+    });
+    const thinking = {
+      text: "pensando… 950 tokens",
+      since: 100,
+      phase: "thinking" as const,
+      tokens: 950,
+      detail: "I'm working out a polygon budget",
+    };
+    const writing = {
+      text: "escrevendo heroi.py",
+      since: 200,
+      phase: "writing" as const,
+      file: "heroi.py",
+      detail: "def main():",
+    };
+
+    const first = applyBotsEvent(base, { type: "activity", taskId: "t1", activity: thinking });
+    expect(first?.tasks.t1.activity).toEqual(thinking);
+    const next = applyBotsEvent(first, { type: "activity", taskId: "t1", activity: writing });
+    // Replaced, not merged: no tokens left over from the thinking.
+    expect(next?.tasks.t1.activity).toEqual(writing);
+    const onChat = applyBotsEvent(base, { type: "activity", botId: "m1", activity: writing });
+    expect(onChat?.conversations.m1.activity).toEqual(writing);
+  });
+
   it("ignores an activity for a chat or task it doesn't know yet", () => {
     const base = stateWith();
     const activity = { text: "gerando imagem", since: 1 };

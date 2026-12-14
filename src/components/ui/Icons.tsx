@@ -28,12 +28,14 @@ import {
   Grid3x3,
   HardDrive,
   History,
+  Hourglass,
   Image,
   ImagePlus,
   Images,
   LockKeyhole,
   Maximize2,
   MemoryStick,
+  MessageCircle,
   MessageSquarePlus,
   Mic,
   Moon,
@@ -44,6 +46,7 @@ import {
   PanelLeftOpen,
   PanelRight,
   Pencil,
+  PenLine,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -64,6 +67,7 @@ import {
   TriangleAlert,
   Trash2,
   Plug,
+  Wrench,
   WrapText,
   X,
 } from "lucide-react";
@@ -406,4 +410,29 @@ export function IconGallery({ className, size = 14 }: IconProps) {
 /** "Acompanhar": the viewer keeps up with the bot on screen. */
 export function IconFollow({ className, size = 14 }: IconProps) {
   return <Eye className={className} size={size} aria-hidden />;
+}
+
+/** A bot thinking, and a stretch of thought in its log. */
+export function IconThought({ className, size = 14 }: IconProps) {
+  return <MessageCircle className={className} size={size} aria-hidden />;
+}
+
+/** A bot writing a file. */
+export function IconWriting({ className, size = 14 }: IconProps) {
+  return <PenLine className={className} size={size} aria-hidden />;
+}
+
+/** A command a bot runs, and its output. */
+export function IconCommandLine({ className, size = 14 }: IconProps) {
+  return <Terminal className={className} size={size} aria-hidden />;
+}
+
+/** A bot using some other tool. */
+export function IconTool({ className, size = 14 }: IconProps) {
+  return <Wrench className={className} size={size} aria-hidden />;
+}
+
+/** A bot waiting on others (a master following its team). */
+export function IconWaiting({ className, size = 14 }: IconProps) {
+  return <Hourglass className={className} size={size} aria-hidden />;
 }

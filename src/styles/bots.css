@@ -1074,47 +1074,6 @@
   white-space: nowrap;
 }
 
-.bot-working {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--text-secondary);
-  font-size: var(--font-sm);
-}
-
-.bot-working__dots {
-  display: inline-flex;
-  gap: 3px;
-}
-
-.bot-working__dots i {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--status-working);
-  animation: bot-dot 1.2s ease-in-out infinite;
-}
-
-.bot-working__dots i:nth-child(2) {
-  animation-delay: 0.15s;
-}
-
-.bot-working__dots i:nth-child(3) {
-  animation-delay: 0.3s;
-}
-
-@keyframes bot-dot {
-  0%,
-  80%,
-  100% {
-    opacity: 0.25;
-  }
-
-  40% {
-    opacity: 1;
-  }
-}
-
 /* What a bot is doing right now: a pulsing dot, main's line, the time
    since. Shown while it thinks between two visible steps, which can take
    minutes. */
@@ -2450,11 +2409,6 @@ select.bots-input {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .bot-working__dots i {
-    animation: none;
-    opacity: 0.7;
-  }
-
   .bots-view__panel,
   .bots-project-menu,
   .model-picker__popover {

@@ -12,8 +12,12 @@
 //   ui            Bots view through the UI, no LLM.
 //   team          live: a master builds a team.
 //   parallel      live: two children work at the same time, live log, image.
-//   steer         live: a message sent mid-turn is queued, then delivered.
+//   steer         live: a message sent mid-turn is queued, then delivered; a
+//                 question mid-work is answered within a minute.
 //   watch         live: a delegated task can be followed as it runs.
+//   liveview      live: an Opus/high child's live view — team-live on the
+//                 master, bot-live (thought, code, command) sampled every
+//                 500 ms, the longest silence on screen, thought/output items.
 //   preview       viewer dock, no LLM: browser tab on a local test server,
 //                 _blank → new tab, back/forward/reload, capture, Ctrl+click
 //                 on a terminal link, image/text/3D model files, resize,
@@ -72,8 +76,8 @@ import {
 
 // ─── Configuration ──────────────────────────────────────────────────────────
 
-const SCENARIOS = ["ui", "team", "parallel", "steer", "watch", "preview", "preview-bots", "preview-live"];
-const LIVE = new Set(["team", "parallel", "steer", "watch", "preview-live"]);
+const SCENARIOS = ["ui", "team", "parallel", "steer", "watch", "liveview", "preview", "preview-bots", "preview-live"];
+const LIVE = new Set(["team", "parallel", "steer", "watch", "liveview", "preview-live"]);
 
 /** Its own CDP port (not the harness's 9339), so it can run next to the
  * other E2E scripts and next to the user's dev app. */
@@ -97,6 +101,16 @@ const PARALLEL_PROMPT =
 const STEER_FIRST = "Delegue ao Texturas uma textura de pedra (textures/pedra.png) e espere.";
 const STEER_SECOND = "Também peça ao Modelagem um cubo em models/cubo.obj.";
 const STEER_NEEDLE = "models/cubo.obj";
+/** Asked while the master works: it must answer within a minute, mid-task. */
+const STEER_QUESTION = "o que está acontecendo agora?";
+
+const LIVEVIEW_PROMPT =
+  "Delegue ao Modelagem: escrever um script Python models/gerar_heroi.py que gera um personagem low poly em models/heroi.obj (com UVs) e rodá-lo. Espere ele terminar.";
+const LIVEVIEW_MODELAGEM_INSTRUCTIONS = [
+  "Você faz modelagem 3D procedural.",
+  "Escreva um script Python (sem dependências externas) que gera o modelo e grava um Wavefront .obj com vértices, coordenadas de textura (vt) e faces em models/;",
+  "rode o script e confira que o .obj existe. No fim, responda com os caminhos dos arquivos.",
+].join(" ");
 
 const MODELAGEM_INSTRUCTIONS = [
   "Você faz modelagem 3D procedural.",
@@ -139,7 +153,16 @@ const PREVIEW_CONTRACT = [
   "preview-follow", "preview-gallery", "preview-gallery-item", "bot-preview-toggle",
 ];
 
+/** The live view of a working bot (src/types/bots.ts: BotActivity phase,
+ * detail, file, tokens; chat items thought and output). */
+const LIVEVIEW_CONTRACT = [
+  "bot-row", "bot-chat", "chat-item", "task-card",
+  "bot-live", "bot-live-thought", "bot-live-code", "bot-live-command",
+  "team-live", "team-live-row",
+];
+
 const SCENARIO_CONTRACT = {
+  liveview: LIVEVIEW_CONTRACT,
   ui: BOTS_CONTRACT,
   team: BOTS_CONTRACT,
   parallel: BOTS_CONTRACT,
@@ -2170,7 +2193,8 @@ async function scenarioSteer(ctx) {
 
   await ctx.step("a mensagem apareceu pendente", async () => {
     if (obs.pendingDomMs === null) {
-      throw fatal(
+      ctx.expect(
+        false,
         obs.pendingStateMs !== null
           ? `O estado teve a mensagem com pending=true (em ${fmtMs(obs.pendingStateMs)}), mas a tela nunca mostrou chat-item[data-pending=true]`
           : `Nunca vi a segunda mensagem com data-pending=true (nem no estado): ou ela não foi enfileirada, ou foi entregue em menos de 100 ms. Observado: ${JSON.stringify(obs)}`,
@@ -2180,7 +2204,8 @@ async function scenarioSteer(ctx) {
 
   await ctx.step("a mensagem foi entregue no meio do turno", async () => {
     if (!obs.runningAtDelivery && obs.stoppedForMsAtDelivery > 15_000) {
-      throw fatal(
+      ctx.expect(
+        false,
         `A segunda mensagem só deixou de ser pendente ${fmtMs(obs.stoppedForMsAtDelivery)} depois que o master parou (esperava durante o turno ou logo depois do passo)`,
       );
     }
@@ -2199,6 +2224,56 @@ async function scenarioSteer(ctx) {
       15_000,
     );
     await ctx.shot("reacao-modelagem");
+  });
+
+  // A question in the middle of the work gets an answer within a minute,
+  // while the work goes on (it used to be ignored until the end).
+  await ctx.step(`pergunta "${STEER_QUESTION}" respondida em 60 s, no meio do trabalho`, async () => {
+    const busy = (st) => Boolean(st.conversations[team.master.id]?.running)
+      || tasksOf(st, team.master.id).some((task) => task.status === "running");
+    const before = await ctx.state();
+    if (!busy(before)) {
+      ctx.warn("o master e as tarefas já tinham terminado: a pergunta no meio do trabalho não foi testada");
+      return;
+    }
+    const known = new Set((before.conversations[team.master.id]?.items ?? []).map((item) => item.id));
+    const assistantsOnScreen = `__all({ testid: "chat-item", attrs: { "data-kind": "assistant" }, within: ${S(chat)} }).length`;
+    const domBefore = await ctx.ev(assistantsOnScreen);
+    await ctx.type(T("composer-input", {}, { within: chat }), STEER_QUESTION);
+    await ctx.click(T("composer-send", {}, { within: chat }), { label: "composer-send (pergunta com o master trabalhando)" });
+    const askedAt = Date.now();
+    let answer = null;
+    let busyAtAnswer = null;
+    let question = null;
+    while (Date.now() - askedAt < 60_000) {
+      const st = await ctx.state();
+      const items = st.conversations[team.master.id]?.items ?? [];
+      const index = items.findIndex((item) => item.kind === "user" && !known.has(item.id) && item.text.includes(STEER_QUESTION));
+      if (index >= 0) {
+        question = items[index];
+        answer = items.slice(index + 1).find((item) => item.kind === "assistant" && !known.has(item.id)) ?? null;
+        if (answer) {
+          busyAtAnswer = busy(st);
+          break;
+        }
+      }
+      await delay(500);
+    }
+    const result = {
+      answeredMs: answer ? Date.now() - askedAt : null,
+      answer: answer?.text.slice(0, 400) ?? null,
+      busyAtAnswer,
+      questionPending: question?.pending ?? null,
+    };
+    rec.counts.steerQuestion = result;
+    await ctx.shot("pergunta-no-meio");
+    if (!answer) {
+      ctx.expect(false, `o master não respondeu "${STEER_QUESTION}" em 60 s: seguiu trabalhando sem responder`);
+      return;
+    }
+    ctx.expect(busyAtAnswer, `a resposta à pergunta só veio quando o trabalho todo já tinha acabado (${fmtMs(result.answeredMs)})`);
+    const shown = await ctx.tryWait(assistantsOnScreen, { predicate: (n) => n > domBefore, timeout: 5_000 });
+    ctx.expect(shown.ok, "o estado tem a resposta do master, mas nenhum chat-item[data-kind=assistant] novo apareceu na tela");
   });
 }
 
@@ -2460,6 +2535,279 @@ async function scenarioWatch(ctx) {
   const failed = ["a", "b", "c", "d", "e"].filter((key) => !(results[key]?.ok));
   if (failed.length > 0) {
     throw fatal(`Acompanhamento ao vivo falhou em ${failed.map((key) => `(${key})`).join(" ")}:\n${lines.join("\n")}`);
+  }
+}
+
+// ─── Live view of a working bot ─────────────────────────────────────────────
+
+/** The live view's text as a user sees it, clocks out: what counts as "the
+ * screen changed". `numbers: false` also drops numbers (a token counter). */
+function liveSignature(sample, { numbers = true } = {}) {
+  if (!sample?.shown) return "(fora da tela)";
+  const clean = (text) => {
+    const value = normActivity(text ?? "");
+    return numbers ? value : value.replace(/\d+/gu, "#");
+  };
+  return [
+    sample.live ? `${sample.live.phase ?? ""}|${clean(sample.live.text)}` : "(sem bot-live)",
+    ...sample.items.map((item) => `${item.kind}|${clean(item.text)}`),
+  ].join("\n");
+}
+
+/** The longest stretch, while the task ran, with no change of `signature`. */
+function longestSilence(samples, signature) {
+  const running = samples.filter((sample) => sample.status === "running");
+  if (running.length === 0) return { ms: null };
+  let lastChange = running[0].t;
+  let previous = signature(running[0]);
+  let longest = { ms: 0, fromMs: running[0].t, toMs: running[0].t };
+  for (const sample of running.slice(1)) {
+    const current = signature(sample);
+    if (current !== previous) {
+      if (sample.t - lastChange > longest.ms) longest = { ms: sample.t - lastChange, fromMs: lastChange, toMs: sample.t };
+      lastChange = sample.t;
+      previous = current;
+    }
+  }
+  const end = running[running.length - 1].t;
+  if (end - lastChange > longest.ms) longest = { ms: end - lastChange, fromMs: lastChange, toMs: end, untilEnd: true };
+  return longest;
+}
+
+/**
+ * The live view of a bot that thinks for minutes (Opus, high reasoning):
+ * the master's team-live row shows up and moves; in the child's chat,
+ * sampled every 500 ms, bot-live is there, the screen never stays still
+ * long, the thinking, the file being written and the command show, and
+ * thought / output items are left in the log. Collects every check.
+ */
+async function scenarioLiveview(ctx) {
+  const { rec } = ctx;
+  const team = await ctx.step("montar master + Modelagem opus/alto (API)", async () => {
+    await installProfile(ctx);
+    const project = await addProjectApi(ctx, ctx.projectDir);
+    const now = Date.now();
+    const master = {
+      id: randomUUID(), name: "Diretor", parentId: null, engine: "claude", accountId: PROFILE_ID,
+      model: MASTER_MODEL, instructions: "", permission: PERMISSION, cwd: project.path, createdAt: now,
+    };
+    const modelagem = {
+      id: randomUUID(), name: "Modelagem", parentId: master.id, engine: "claude", accountId: PROFILE_ID,
+      model: "opus", effort: "high", instructions: LIVEVIEW_MODELAGEM_INSTRUCTIONS, permission: PERMISSION,
+      createdAt: now + 1,
+    };
+    for (const bot of [master, modelagem]) await saveBotApi(ctx, bot);
+    rec.counts.team = { master: master.id, modelagem: modelagem.id, model: "opus", effort: "high" };
+    return { project, master, modelagem };
+  });
+  await ctx.step("abrir Bots no master", () => openTeamOnMaster(ctx, team));
+  const masterChat = T("bot-chat", { botId: team.master.id }, { visible: true });
+  const childChat = T("bot-chat", { botId: team.modelagem.id }, { visible: true });
+  const series = { team: [], child: [] };
+  const live = { series, phasesSeen: [] };
+  rec.counts.liveview = live;
+  const stopShots = startPeriodicShots(ctx, "liveview", 10_000);
+  const deadline = Date.now() + 20 * 60_000;
+  try {
+    await ctx.step("pedir a delegação", () => sendMessage(ctx, team.master.id, LIVEVIEW_PROMPT));
+    const sentAt = Date.now();
+
+    const task = await ctx.step("esperar a tarefa do Modelagem", async () => {
+      for (;;) {
+        const st = await ctx.state();
+        const found = tasksOf(st, team.master.id).find((item) => item.botId === team.modelagem.id);
+        if (found) return found;
+        if (Date.now() - sentAt > 4 * 60_000) {
+          throw fatal(`Em 4 min o master não delegou ao Modelagem. Último texto: ${lastAssistantText(st, team.master.id)}`);
+        }
+        await delay(500);
+      }
+    });
+    live.taskId = task.id;
+
+    await ctx.step("team-live no chat do master", async () => {
+      const probe = `(() => {
+        const chat = __one(${S(masterChat)});
+        if (!chat) return null;
+        return {
+          panel: __all({ testid: "team-live", within: ${S(masterChat)} }).length > 0,
+          rows: __all({ testid: "team-live-row", within: ${S(masterChat)} }).map((el) => ({
+            bot: el.getAttribute("data-bot-name"), text: (el.innerText || "").trim().slice(0, 300), visible: __visible(el),
+          })),
+        };
+      })()`;
+      let appearedMs = null;
+      let changes = 0;
+      let previous = null;
+      for (;;) {
+        const now = Date.now();
+        const sample = await ctx.ev(probe);
+        const row = sample?.rows.find((item) => item.bot === team.modelagem.name);
+        series.team.push({ t: now - task.startedAt, panel: sample?.panel ?? false, row: row ? row.text : null });
+        if (row && appearedMs === null) {
+          appearedMs = now - task.startedAt;
+          await ctx.shot("liveview-team-live", { dump: false });
+        }
+        const current = row ? normActivity(row.text) : null;
+        if (current && previous !== null && current !== previous) changes += 1;
+        if (current) previous = current;
+        const since = now - task.startedAt;
+        if ((appearedMs !== null && changes >= 2) || since > 30_000) break;
+        await delay(500);
+      }
+      live.teamLive = { appearedMs, changes, distinct: [...new Set(series.team.map((item) => item.row).filter(Boolean))].slice(0, 12) };
+      ctx.expect(
+        appearedMs !== null && appearedMs <= 10_000,
+        appearedMs === null
+          ? "team-live: nenhuma team-live-row do Modelagem no chat do master em 30 s de tarefa"
+          : `team-live: a linha do Modelagem só apareceu ${fmtMs(appearedMs)} depois do início da tarefa (meta: 10 s)`,
+      );
+      ctx.expect(changes >= 1, `team-live: a linha do Modelagem não mudou em ${fmtMs(30_000)} de tarefa (${JSON.stringify(live.teamLive.distinct)})`);
+    });
+
+    await ctx.step("chat do Modelagem ao vivo (amostra de 500 ms)", async () => {
+      await selectBotRow(ctx, team.modelagem.id, team.modelagem.name);
+      const probe = `(() => {
+        const TASK = ${JSON.stringify(task.id)};
+        const chat = __one(${S(childChat)});
+        if (!chat) return { shown: false };
+        const part = (id) => {
+          const el = chat.querySelector('[data-testid="' + id + '"]');
+          return el && __visible(el) ? (el.innerText || "").trim() : null;
+        };
+        const panel = chat.querySelector('[data-testid="bot-live"]');
+        return {
+          shown: true,
+          live: panel && __visible(panel) ? { phase: panel.getAttribute("data-phase"), text: (panel.innerText || "").trim().slice(-3000) } : null,
+          thought: part("bot-live-thought"),
+          code: part("bot-live-code"),
+          codeFile: (chat.querySelector('[data-testid="bot-live-code"]') || { getAttribute: () => null }).getAttribute("data-file"),
+          command: part("bot-live-command"),
+          items: __all({ testid: "chat-item", within: ${S(childChat)} })
+            .filter((el) => el.getAttribute("data-task-id") === TASK && __visible(el))
+            .map((el) => ({ kind: el.getAttribute("data-kind"), text: (el.innerText || "").trim().slice(-500) })),
+        };
+      })()`;
+      const started = Date.now();
+      let status = "running";
+      let lastState = 0;
+      for (;;) {
+        const now = Date.now();
+        if (now - lastState >= 1_000) {
+          lastState = now;
+          status = (await ctx.state()).tasks[task.id]?.status ?? "missing";
+        }
+        const sample = await ctx.ev(probe);
+        const entry = {
+          t: now - started,
+          status,
+          shown: sample.shown,
+          phase: sample.live?.phase ?? null,
+          live: sample.live,
+          thought: sample.thought,
+          code: sample.code,
+          codeFile: sample.codeFile ?? null,
+          command: sample.command,
+          items: sample.items ?? [],
+        };
+        series.child.push(entry);
+        if (entry.phase && !live.phasesSeen.includes(entry.phase)) {
+          live.phasesSeen.push(entry.phase);
+          await ctx.shot(`liveview-fase-${entry.phase}`, { dump: false });
+        }
+        if (status !== "running") break;
+        if (now > deadline) throw fatal(`A tarefa do Modelagem ainda rodava depois de 20 min (${series.child.length} amostras)`);
+        await delay(Math.max(0, started + series.child.length * 500 - Date.now()));
+      }
+      live.taskStatus = status;
+      live.runMs = Date.now() - started;
+    });
+  } finally {
+    await stopShots();
+    await ctx.shot("liveview-fim");
+  }
+
+  // ── Measures ────────────────────────────────────────────────────────────
+  const samples = series.child;
+  const running = samples.filter((sample) => sample.status === "running");
+  const withLive = running.filter((sample) => sample.live);
+  const silence = longestSilence(samples, (sample) => liveSignature(sample));
+  const silenceNoNumbers = longestSilence(samples, (sample) => liveSignature(sample, { numbers: false }));
+  const thoughts = running.filter((sample) => sample.thought);
+  const codes = samples.filter((sample) => sample.code);
+  let codeGrew = 0;
+  for (let i = 1; i < samples.length; i += 1) {
+    const before = samples[i - 1].code?.length ?? 0;
+    const now = samples[i].code?.length ?? 0;
+    if (samples[i].code && samples[i - 1].code && now > before) codeGrew += 1;
+  }
+  const codeNamesFile = codes.some((sample) => /gerar_heroi|\.py\b/iu.test(`${sample.codeFile ?? ""} ${sample.code} ${sample.live?.text ?? ""}`));
+  const codeFiles = [...new Set(codes.map((sample) => sample.codeFile).filter(Boolean))];
+  const commands = samples.filter((sample) => sample.command);
+  const outputs = samples.some((sample) => sample.items.some((item) => item.kind === "output"));
+  const finalThoughts = await ctx.ev(
+    `__all({ testid: "chat-item", attrs: { "data-kind": "thought" }, within: ${S(childChat)} }).length`,
+  ).catch(() => 0);
+  const st = await ctx.state();
+  const stateThoughts = (st.conversations[team.modelagem.id]?.items ?? []).filter((item) => item.kind === "thought").length;
+  const files = {
+    py: existsSync(join(team.project.path, "models", "gerar_heroi.py")),
+    obj: existsSync(join(team.project.path, "models", "heroi.obj")),
+  };
+  Object.assign(live, {
+    samples: samples.length,
+    runningSamples: running.length,
+    liveCoverage: running.length ? Number((withLive.length / running.length).toFixed(3)) : null,
+    longestSilenceMs: silence.ms,
+    longestSilence: silence,
+    longestSilenceIgnoringNumbersMs: silenceNoNumbers.ms,
+    thoughtSamples: thoughts.length,
+    thoughtExample: thoughts[0]?.thought?.slice(0, 200) ?? null,
+    codeSamples: codes.length,
+    codeGrowth: codeGrew,
+    codeNamesFile,
+    codeFiles,
+    commandSamples: commands.length,
+    commandExample: commands[0]?.command?.slice(0, 200) ?? null,
+    outputItems: outputs,
+    thoughtItemsAtEnd: { dom: finalThoughts, state: stateThoughts },
+    files,
+  });
+  // The series in the report: compact, one line per sample.
+  live.series.child = samples.map((sample) => ({
+    t: sample.t,
+    status: sample.status,
+    phase: sample.phase,
+    sig: createHash("sha1").update(liveSignature(sample)).digest("hex").slice(0, 8),
+    thought: sample.thought ? sample.thought.length : 0,
+    code: sample.code ? sample.code.length : 0,
+    command: sample.command ? sample.command.slice(0, 60) : null,
+    items: sample.items.map((item) => item.kind).join(","),
+  }));
+  debug(`[liveview] medidas ${JSON.stringify({ ...live, series: undefined })}`);
+
+  ctx.expect(live.taskStatus === "done", `a tarefa do Modelagem terminou como ${live.taskStatus}`);
+  ctx.expect(
+    live.liveCoverage !== null && live.liveCoverage >= 0.8,
+    `(a) bot-live visível em só ${Math.round((live.liveCoverage ?? 0) * 100)}% das ${running.length} amostras com a tarefa rodando`,
+  );
+  ctx.expect(
+    silence.ms !== null && silence.ms < 15_000,
+    `(b) maior silêncio de ${fmtMs(silence.ms)} (de ${fmtMs(silence.fromMs)} a ${fmtMs(silence.toMs)}${silence.untilEnd ? ", até o fim" : ""}) sem nenhuma mudança visível no bot-live nem no log (meta < 15 s); sem contar números: ${fmtMs(silenceNoNumbers.ms)}`,
+  );
+  ctx.expect(thoughts.length > 0, "(c) bot-live-thought nunca apareceu com texto enquanto a tarefa rodava");
+  ctx.expect(
+    codes.length > 0 && codeGrew > 0 && codeNamesFile,
+    `(d) bot-live-code: ${codes.length} amostra(s) com código, cresceu ${codeGrew}x, nome do .py ${codeNamesFile ? "visível" : "ausente"}`,
+  );
+  ctx.expect(outputs || commands.length > 0, "(e) nem chat-item[data-kind=output] depois de rodar, nem bot-live-command durante a execução");
+  ctx.expect(finalThoughts > 0, `(f) nenhum chat-item[data-kind=thought] no fim (no estado: ${stateThoughts})`);
+  if (!files.py || !files.obj) ctx.warn(`arquivos no projeto: gerar_heroi.py ${files.py ? "ok" : "ausente"}, heroi.obj ${files.obj ? "ok" : "ausente"}`);
+  if (silence.ms !== null && silence.ms < 15_000 && silenceNoNumbers.ms >= 15_000) {
+    ctx.warn(`o silêncio só fica abaixo de 15 s por causa de números (contador de tokens?): sem eles, ${fmtMs(silenceNoNumbers.ms)}`);
+  }
+  for (const phase of ["thinking", "writing", "running"]) {
+    if (!live.phasesSeen.includes(phase)) ctx.warn(`a fase ${phase} nunca apareceu em bot-live[data-phase]`);
   }
 }
 
@@ -3693,6 +4041,7 @@ const RUNNERS = {
   parallel: scenarioParallel,
   steer: scenarioSteer,
   watch: scenarioWatch,
+  liveview: scenarioLiveview,
   preview: scenarioPreview,
   "preview-bots": scenarioPreviewBots,
   "preview-live": scenarioPreviewLive,

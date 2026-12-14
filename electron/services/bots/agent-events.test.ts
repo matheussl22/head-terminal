@@ -2,7 +2,7 @@ import path from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { codexCommandText, createClaudeParser, isAuthFailure, mentionedFiles, parseClaudeLine, parseCodexLine } from "./agent-events";
+import { codexCommandText, createClaudeParser, isAuthFailure, mentionedFiles, parseClaudeLine, parseCodexLine, partialJsonString, shellHeredoc } from "./agent-events";
 
 describe("parseClaudeLine", () => {
   it("reads the session id from init", () => {
@@ -133,35 +133,73 @@ describe("isAuthFailure", () => {
 
 describe("createClaudeParser (partial messages)", () => {
   const line = (value: unknown) => JSON.stringify(value);
+  const stream = (event: unknown) => line({ type: "stream_event", event });
 
-  it("turns thinking ticks into a live activity", () => {
+  it("streams what the bot is thinking, and keeps the summary when it ends", () => {
     const parse = createClaudeParser();
-    expect(parse(line({ type: "stream_event", event: { type: "content_block_start", content_block: { type: "thinking" } } }))).toEqual([
-      { kind: "activity", text: "pensando…", category: "thinking" },
+    expect(parse(stream({ type: "content_block_start", content_block: { type: "thinking" } }))).toEqual([
+      { kind: "activity", text: "pensando…", category: "thinking", phase: "thinking" },
     ]);
     expect(parse(line({ type: "system", subtype: "thinking_tokens", estimated_tokens: 950 }))).toEqual([
-      { kind: "activity", text: "pensando… 950 tokens", category: "thinking" },
+      { kind: "activity", text: "pensando… 950 tokens", category: "thinking", phase: "thinking", tokens: 950 },
+    ]);
+    const live = parse(stream({ type: "content_block_delta", delta: { type: "thinking_delta", thinking: "I'm working out a polygon budget." } }));
+    expect(live[0]).toMatchObject({ phase: "thinking", detail: "I'm working out a polygon budget.", tokens: 950 });
+    parse(stream({ type: "content_block_delta", delta: { type: "thinking_delta", thinking: "\n\nNow the UV seams." } }));
+    expect(parse(stream({ type: "content_block_stop" }))).toEqual([
+      { kind: "thought", text: "I'm working out a polygon budget.\n\nNow the UV seams." },
     ]);
     expect(parse(line({ type: "system", subtype: "thinking_tokens", estimated_tokens: 12_300 }))[0]).toMatchObject({
       text: "pensando… 12.3k tokens",
     });
   });
 
-  it("names the file a tool is writing while its input still streams", () => {
+  it("shows the file being written, its content growing", () => {
     const parse = createClaudeParser();
-    const start = parse(line({ type: "stream_event", event: { type: "content_block_start", content_block: { type: "tool_use", name: "Write" } } }));
-    expect(start).toEqual([{ kind: "activity", text: "usando Write", category: "tool" }]);
+    const start = parse(stream({ type: "content_block_start", content_block: { type: "tool_use", id: "t1", name: "Write" } }));
+    expect(start).toEqual([{ kind: "activity", text: "usando Write", category: "tool", phase: "writing" }]);
     const delta = (partial: string) =>
-      parse(line({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "input_json_delta", partial_json: partial } } }));
-    expect(delta('{"file_pa')).toEqual([]);
-    expect(delta('th":"C:\\\\proj\\\\models\\\\heroi.obj","content":"v 0')).toEqual([
-      { kind: "activity", text: "escrevendo heroi.obj", category: "tool" },
+      parse(stream({ type: "content_block_delta", delta: { type: "input_json_delta", partial_json: partial } }));
+    delta('{"file_path":"C:\\\\proj\\\\models\\\\heroi.py","con');
+    expect(delta('tent":"import bpy\\nverts = [')).toEqual([
+      { kind: "activity", text: "escrevendo heroi.py", category: "tool", phase: "writing", file: "heroi.py", detail: "import bpy\nverts = [" },
     ]);
-    // The same step again says nothing new.
-    expect(delta(" 0 0")).toEqual([]);
-    expect(parse(line({ type: "stream_event", event: { type: "content_block_start", content_block: { type: "text" } } }))).toEqual([
-      { kind: "activity", text: "escrevendo a resposta", category: "writing" },
+    expect(delta("(0, 0, 0)")[0]).toMatchObject({ detail: "import bpy\nverts = [(0, 0, 0)" });
+    expect(parse(stream({ type: "content_block_start", content_block: { type: "text" } }))).toEqual([
+      { kind: "activity", text: "escrevendo a resposta", category: "writing", phase: "answering" },
     ]);
+    expect(parse(stream({ type: "content_block_delta", delta: { type: "text_delta", text: "Pronto" } }))[0]).toMatchObject({
+      phase: "answering",
+      detail: "Pronto",
+    });
+  });
+
+  it("shows an edit's old text while it is typed, then the new one", () => {
+    const parse = createClaudeParser();
+    parse(stream({ type: "content_block_start", content_block: { type: "tool_use", id: "e1", name: "Edit" } }));
+    const delta = (partial: string) =>
+      parse(stream({ type: "content_block_delta", delta: { type: "input_json_delta", partial_json: partial } }));
+    // Half a path names no file yet.
+    expect(delta('{"file_path":"C:\\\\proj\\\\gerar_he')[0]).not.toHaveProperty("file");
+    expect(delta('roi.py","old_string":"x = 1')[0]).toMatchObject({ file: "gerar_heroi.py", detail: "x = 1" });
+    expect(delta('","new_string":"x = 2')[0]).toMatchObject({ file: "gerar_heroi.py", detail: "x = 2" });
+  });
+
+  it("puts a command's output in the chat when it comes back", () => {
+    const parse = createClaudeParser();
+    parse(stream({ type: "content_block_start", content_block: { type: "tool_use", id: "b1", name: "Bash" } }));
+    const running = parse(stream({ type: "content_block_delta", delta: { type: "input_json_delta", partial_json: '{"command":"python gerar.py"' } }));
+    expect(running[0]).toMatchObject({ phase: "running", detail: "python gerar.py" });
+    parse(stream({ type: "content_block_stop" }));
+    const result = parse(line({
+      type: "user",
+      message: { content: [{ type: "tool_result", tool_use_id: "b1", content: "gerando...\n800 triângulos\nok" }] },
+    }));
+    expect(result).toEqual([{ kind: "output", text: "gerando...\n800 triângulos\nok", label: "python gerar.py", exitCode: 0 }]);
+    // A Read's result is not a terminal's output.
+    parse(stream({ type: "content_block_start", content_block: { type: "tool_use", id: "r1", name: "Read" } }));
+    parse(stream({ type: "content_block_stop" }));
+    expect(parse(line({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "r1", content: "x" }] } }))).toEqual([]);
   });
 
   it("still reads whole messages and ignores subagents", () => {
@@ -171,13 +209,43 @@ describe("createClaudeParser (partial messages)", () => {
   });
 });
 
+describe("shellHeredoc", () => {
+  it("reads a file written through the shell", () => {
+    expect(shellHeredoc("cat > models/gerar.py <<'EOF'\nimport math\nprint(1)\nEOF\npython models/gerar.py")).toEqual({
+      file: "gerar.py",
+      body: "import math\nprint(1)\n",
+    });
+    expect(shellHeredoc('cat <<"PY" > "C:/proj/a.py"\nx = 1')).toEqual({ file: "a.py", body: "x = 1" });
+    expect(shellHeredoc("tee -a notas.md << EOF\noi")).toEqual({ file: "notas.md", body: "oi" });
+    expect(shellHeredoc("python - <<'EOF'\nprint(2)")).toEqual({ body: "print(2)" });
+    expect(shellHeredoc("ls -la && python gerar.py")).toBeNull();
+  });
+});
+
+describe("partialJsonString", () => {
+  it("decodes a string still arriving", () => {
+    expect(partialJsonString('{"content":"a\\nb\\"c', "content")).toBe('a\nb"c');
+    expect(partialJsonString('{"content":"ok"}', "content")).toBe("ok");
+    expect(partialJsonString('{"content":"x\\u00e9', "content")).toBe("xé");
+    expect(partialJsonString('{"content":"x\\u00', "content")).toBe("x");
+    expect(partialJsonString('{"other":"x"}', "content")).toBeNull();
+    // The newest of several; an escaped key inside a value is not a key.
+    expect(partialJsonString('{"edits":[{"new_string":"a"},{"new_string":"b', "new_string")).toBe("b");
+    expect(partialJsonString('{"content":"x \\"content\\": \\"y', "content")).toBe('x "content": "y');
+  });
+});
+
 describe("parseCodexLine activity", () => {
-  it("thinks between steps", () => {
-    expect(parseCodexLine('{"type":"turn.started"}')).toEqual([{ kind: "activity", text: "pensando…", category: "thinking" }]);
+  it("thinks between steps, and shows a command's output", () => {
+    expect(parseCodexLine('{"type":"turn.started"}')).toEqual([{ kind: "activity", text: "pensando…", category: "thinking", phase: "thinking" }]);
     expect(parseCodexLine('{"type":"item.started","item":{"type":"command_execution","command":"ls"}}')).toEqual([
       { kind: "step", text: "rodando ls" },
-      { kind: "activity", text: "rodando ls", category: "tool" },
+      { kind: "activity", text: "rodando ls", category: "tool", phase: "running", detail: "ls" },
     ]);
+    expect(parseCodexLine(JSON.stringify({
+      type: "item.completed",
+      item: { type: "command_execution", command: "npm test", aggregated_output: "12 passed\n", exit_code: 0, status: "completed" },
+    }))).toEqual([{ kind: "output", text: "12 passed", label: "npm test", exitCode: 0 }]);
   });
 });
 

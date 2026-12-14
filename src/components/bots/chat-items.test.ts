@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { BotChatItem } from "../../types/bots";
 import {
   buildChatBlocks,
+  chatRowKey,
   fileBaseName,
   formatTaskDuration,
   groupChatItems,
@@ -23,7 +24,7 @@ describe("groupChatItems", () => {
 
     const rows = groupChatItems(items);
 
-    expect(rows.map((row) => (row.kind === "steps" ? `steps:${row.steps.length}` : row.item.id))).toEqual([
+    expect(rows.map((row) => (row.kind === "steps" ? `steps:${row.steps.length}` : chatRowKey(row)))).toEqual([
       "u",
       "steps:2",
       "d",
@@ -31,6 +32,25 @@ describe("groupChatItems", () => {
       "a",
     ]);
     expect(rows[1]).toMatchObject({ kind: "steps", id: "s1" });
+  });
+
+  it("folds consecutive thoughts the same way, apart from the steps between", () => {
+    const items: BotChatItem[] = [
+      { id: "h1", kind: "thought", text: "Planning the mesh.", at: 1 },
+      { id: "h2", kind: "thought", text: "Budget: 800 tris.", at: 2 },
+      { id: "s1", kind: "step", text: "Lendo a.obj", at: 3 },
+      { id: "h3", kind: "thought", text: "UVs next.", at: 4 },
+      { id: "o", kind: "output", text: "ok", label: "npm test", exitCode: 0, at: 5 },
+    ];
+
+    const rows = groupChatItems(items);
+    expect(rows.map((row) => [row.kind, chatRowKey(row)])).toEqual([
+      ["thoughts", "h1"],
+      ["steps", "s1"],
+      ["thoughts", "h3"],
+      ["item", "o"],
+    ]);
+    expect(rows[0].kind === "thoughts" && rows[0].thoughts.map((thought) => thought.id)).toEqual(["h1", "h2"]);
   });
 
   it("returns nothing for an empty conversation", () => {
@@ -87,12 +107,30 @@ describe("buildChatBlocks", () => {
           ? `task:${block.delegation.taskId}[${block.items.map((item) => item.id).join(",")}]`
           : block.row.kind === "steps"
             ? `steps:${block.row.steps.length}`
-            : block.row.item.id,
+            : chatRowKey(block.row),
       ),
     ).toEqual(["u", "task:t1[s1,s2,r1]", "q", "orphan", "task:t2[]"]);
     const task = blocks[1];
     // The task's own steps fold together even with a message in between.
     expect(task.kind === "task" && task.rows.map((row) => row.kind)).toEqual(["steps", "item"]);
+  });
+
+  it("puts a task's thoughts and command output under its header too", () => {
+    const blocks = buildChatBlocks(
+      [
+        { id: "d1", kind: "delegation", taskId: "t1", at: 1 },
+        { id: "q", kind: "user", text: "e a tampa?", at: 2 },
+        { id: "h1", kind: "thought", text: "Planning.", at: 3, taskId: "t1" },
+        { id: "o1", kind: "output", text: "PASS", label: "npm test", exitCode: 0, at: 4, taskId: "t1" },
+        { id: "h2", kind: "thought", text: "Direct answer.", at: 5 },
+      ],
+      true,
+    );
+    expect(blocks.map((block) => (block.kind === "task" ? block.items.map((item) => item.id) : chatRowKey(block.row)))).toEqual([
+      ["h1", "o1"],
+      "q",
+      "h2",
+    ]);
   });
 
   it("leaves a master's chat as plain rows", () => {
