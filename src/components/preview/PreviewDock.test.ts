@@ -364,6 +364,7 @@ describe("PreviewDock", () => {
     const bot = (id: string, name: string, parentId: string | null, cwd?: string) =>
       ({ id, name, parentId, engine: "codex", accountId: "default", model: "", instructions: "", permission: "auto", cwd, createdAt: 1 }) as BotConfig;
     const state: BotsState = {
+      schedules: [],
       projects: [{ path: "C:\\games\\chest", name: "chest", addedAt: 1 }],
       bots: [bot("m1", "Diretor", null, "C:\\games\\chest"), bot("c1", "Texturas", "m1")],
       conversations: {

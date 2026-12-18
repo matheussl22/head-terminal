@@ -7,6 +7,7 @@ import type {
   BotEngine,
   BotModelCatalog,
   BotProject,
+  BotSchedule,
   BotsApi,
   BotsEvent,
   BotsState,
@@ -61,6 +62,9 @@ export function applyBotsEvent(state: BotsState | null, event: BotsEvent): BotsS
       return { ...state, tasks: { ...state.tasks, [event.task.id]: event.task } };
     case "activity":
       return applyActivity(state, event.botId, event.taskId, event.activity);
+    case "alert":
+      // Told as a notification (see the store), nothing to patch.
+      return state;
     default:
       return state;
   }
@@ -194,7 +198,8 @@ export function isBotWorking(state: BotsState | null, bot: BotConfig): boolean {
   if (!state) {
     return false;
   }
-  if (state.conversations[bot.id]?.running) {
+  const conversation = state.conversations[bot.id];
+  if (conversation?.running || (conversation?.quickReplies ?? 0) > 0) {
     return true;
   }
   return Object.values(state.tasks).some(
@@ -257,7 +262,7 @@ export function countWorkingBots(state: BotsState | null): number {
   }
   const working = new Set<string>();
   for (const conversation of Object.values(state.conversations)) {
-    if (conversation.running) {
+    if (conversation.running || (conversation.quickReplies ?? 0) > 0) {
       working.add(conversation.botId);
     }
   }
@@ -302,6 +307,11 @@ export function reconcileSelection(
     return gone.parentId;
   }
   return selectProjectMasters(state, projectPath)[0]?.id ?? null;
+}
+
+/** A bot's routines, oldest first. */
+export function selectBotSchedules(state: BotsState | null, botId: string): BotSchedule[] {
+  return state?.schedules?.filter((schedule) => schedule.botId === botId) ?? [];
 }
 
 /** What the right panel is creating: a master of the project on screen
@@ -386,6 +396,9 @@ interface BotsStore {
   /** Forgets a project and deletes its team (never the folder). */
   removeProject: (path: string) => Promise<void>;
   selectBot: (botId: string) => void;
+  /** Puts a bot on screen from anywhere (a notification): its project,
+   * then its chat. */
+  revealBot: (botId: string) => void;
   startDraft: (parentId: string | null) => void;
   cancelDraft: () => void;
   setComposerDraft: (botId: string, text: string) => void;
@@ -396,6 +409,20 @@ interface BotsStore {
   stop: (botId: string) => Promise<void>;
   newConversation: (botId: string) => Promise<void>;
   cancelTask: (taskId: string) => Promise<void>;
+  /** Throws the user-facing message main sent. */
+  saveSchedule: (schedule: BotSchedule) => Promise<void>;
+  deleteSchedule: (scheduleId: string) => Promise<void>;
+  runScheduleNow: (scheduleId: string) => Promise<void>;
+}
+
+/** Shows what a routine found as a notification; the Bots view decides
+ * whether the user is already looking (set by BotsView). */
+let alertListener: ((event: Extract<BotsEvent, { type: "alert" }>) => void) | null = null;
+
+export function setBotsAlertListener(
+  listener: ((event: Extract<BotsEvent, { type: "alert" }>) => void) | null,
+): void {
+  alertListener = listener;
 }
 
 let unsubscribeEvents: (() => void) | null = null;
@@ -486,6 +513,10 @@ export const useBotsStore = create<BotsStore>((set, get) => {
       if (!unsubscribeEvents) {
         try {
           unsubscribeEvents = botsApi().onEvent((event) => {
+            if (event.type === "alert") {
+              alertListener?.(event);
+              return;
+            }
             const current = get().state;
             const next = applyBotsEvent(current, event);
             // An activity for a chat or task not here yet changes nothing.
@@ -566,6 +597,18 @@ export const useBotsStore = create<BotsStore>((set, get) => {
       );
     },
 
+    revealBot: (botId) => {
+      const bot = findBot(get().state, botId);
+      if (!bot) {
+        return;
+      }
+      const project = projectOfBot(get().state, bot);
+      if (project) {
+        get().selectProject(project);
+      }
+      get().selectBot(botId);
+    },
+
     startDraft: (parentId) => {
       const current = get();
       // "+ Bot" on a group also brings that master's chat to the middle.
@@ -602,6 +645,15 @@ export const useBotsStore = create<BotsStore>((set, get) => {
     stop: (botId) => call((api) => api.stop(botId)),
     newConversation: (botId) => call((api) => api.newConversation(botId)),
     cancelTask: (taskId) => call((api) => api.cancelTask(taskId)),
+    saveSchedule: async (schedule) => {
+      apply(await call((api) => api.saveSchedule(schedule)));
+    },
+    deleteSchedule: async (scheduleId) => {
+      apply(await call((api) => api.deleteSchedule(scheduleId)));
+    },
+    runScheduleNow: async (scheduleId) => {
+      apply(await call((api) => api.runScheduleNow(scheduleId)));
+    },
   };
 });
 

@@ -31,6 +31,6 @@ describe("loginPromptsIn", () => {
       { id: "t1", auth: { engine: "codex", accountId: "default" }, botId: "b1" },
     ]);
     expect(loginPromptsIn({ type: "task", task: { ...task, authRequired: undefined } }, now)).toEqual([]);
-    expect(loginPromptsIn({ type: "state", state: { projects: [], bots: [], conversations: {}, tasks: {} } }, now)).toEqual([]);
+    expect(loginPromptsIn({ type: "state", state: { projects: [], bots: [], conversations: {}, tasks: {}, schedules: [] } }, now)).toEqual([]);
   });
 });

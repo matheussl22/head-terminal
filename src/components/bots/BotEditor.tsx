@@ -28,7 +28,6 @@ import {
   type ClaudeProfileRef,
 } from "./bot-accounts";
 import {
-  applyTemplate,
   botFromForm,
   emptyBotForm,
   formFromBot,
@@ -36,8 +35,6 @@ import {
   validateBotForm,
   type BotForm,
 } from "./bot-form";
-import { templateLabel, templatesFor } from "./bot-templates";
-import { BotEngineIcon } from "./BotEngineIcon";
 import { ModelPicker } from "./ModelPicker";
 
 const PERMISSIONS: BotPermission[] = ["auto", "edits", "full"];
@@ -69,7 +66,7 @@ interface BotEditorProps {
 /**
  * The form of one bot. Changes stay local until "Salvar"; main validates
  * and its message (a duplicate name, a master without folder) shows under
- * the form. Creating, the ready-made models fill it in one click.
+ * the form. A new bot starts blank: what it is for is the user's to say.
  */
 export function BotEditor({
   bot,
@@ -136,9 +133,10 @@ export function BotEditor({
     const parent = findBot(state, form.parentId);
     return parent && !list.includes(parent) ? [parent, ...list] : list;
   }, [form.parentId, projectPath, state]);
-  const takenNames = useMemo(
-    () => state.bots.filter((item) => item.id !== bot?.id).map((item) => item.name),
-    [bot?.id, state.bots],
+  // The project's only master is part of the project: it is adjusted, not
+  // deleted (removing the project is what drops the team).
+  const deletable = Boolean(
+    bot && (!master || state.bots.some((item) => item.parentId === null && item.id !== bot.id && item.cwd === bot.cwd)),
   );
 
   const validation = validateBotForm(form);
@@ -242,32 +240,6 @@ export function BotEditor({
             : msg.bots.editor.newBotTitle
           : bot.name}
       </h3>
-
-      {isNew && (
-        <div className="bot-editor__templates">
-          <span className="bots-section-label">{msg.bots.editor.templates}</span>
-          <div className="bot-editor__chips">
-            {templatesFor(master ? "master" : "child").map((template) => (
-              <button
-                key={template.id}
-                type="button"
-                className="bots-chip"
-                onClick={() =>
-                  setForm((current) =>
-                    applyTemplate(current, template.id, {
-                      takenNames,
-                      claudeAccountId: DEFAULT_CLAUDE_ACCOUNT_ID,
-                    }),
-                  )
-                }
-              >
-                <BotEngineIcon engine={template.engine} size={11} />
-                <span>{templateLabel(template.id)}</span>
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
 
       <div className="bots-field">
         <label htmlFor={id("name")}>{msg.bots.editor.name}</label>
@@ -414,7 +386,7 @@ export function BotEditor({
       )}
 
       <div className="bot-editor__actions">
-        {!isNew && (
+        {deletable && (
           <button
             type="button"
             className="bots-button bots-button--ghost bots-button--danger-hover"

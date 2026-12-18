@@ -31,7 +31,10 @@ import {
   isTerminalsViewShown,
   showTerminalsView,
   toggleViewMode,
+  useViewModeStore,
 } from "../core/view-mode";
+import { BOT_NOTIFICATION_PREFIX } from "../core/notifications";
+import { useBotsStore } from "../core/bots-store";
 import { toggleVoiceInput } from "../core/voice-input";
 
 const NOTIFY_DEBOUNCE_MS = 300;
@@ -118,6 +121,12 @@ export function useActivityNotifications(): void {
     });
     const unsubscribeActivation = window.headTerminal.notifications.onActivated(
       ({ sessionId, paneId }) => {
+        // A routine's alert opens its bot's chat.
+        if (sessionId.startsWith(BOT_NOTIFICATION_PREFIX)) {
+          useViewModeStore.getState().setMode("bots");
+          useBotsStore.getState().revealBot(sessionId.slice(BOT_NOTIFICATION_PREFIX.length));
+          return;
+        }
         const state = useSessionStore.getState();
         const session = state.sessions.find((candidate) => candidate.id === sessionId);
         if (!session) {

@@ -3,6 +3,7 @@ import { useMemo, type ReactNode } from "react";
 import {
   botActivity,
   botTone,
+  selectBotSchedules,
   selectChildren,
   selectProjectMasters,
   type BotDraft,
@@ -11,10 +12,11 @@ import {
 import { msg } from "../../i18n";
 import { useLocale } from "../../i18n/react";
 import type { BotAccountsInfo, BotConfig, BotsState } from "../../types/bots";
-import { IconPlus, IconWarning } from "../ui/Icons";
+import { IconPlus, IconRoutine, IconWarning } from "../ui/Icons";
 import { StatusDot } from "../ui/StatusDot";
 import { needsCodexLogin } from "./bot-accounts";
 import { BotEngineIcon } from "./BotEngineIcon";
+import { nextRunText } from "./schedule-text";
 
 function ToneDot({ tone }: { tone: BotTone }) {
   return <StatusDot tone={tone} title={msg.bots.view.tone[tone]} />;
@@ -40,6 +42,10 @@ function BotRow({
   const tone = botTone(state, bot);
   // Hovering a working bot says what it is doing right now.
   const activity = tone === "working" ? botActivity(state, bot) : null;
+  // The next of its routines that will run, for the clock mark.
+  const routine = selectBotSchedules(state, bot.id)
+    .filter((schedule) => schedule.enabled && schedule.nextRunAt !== null)
+    .sort((a, b) => (a.nextRunAt ?? 0) - (b.nextRunAt ?? 0))[0];
   return (
     <button
       type="button"
@@ -71,6 +77,15 @@ function BotRow({
       {needsCodexLogin(bot, accounts) && (
         <span className="bots-warning-mark" title={msg.bots.accounts.codexNoLogin}>
           <IconWarning size={12} />
+        </span>
+      )}
+      {routine && (
+        <span
+          className="bots-tree__routine"
+          data-testid="bot-row-routine"
+          title={msg.bots.schedules.treeHint(`${routine.title} — ${nextRunText(routine)}`)}
+        >
+          <IconRoutine size={11} />
         </span>
       )}
       {master && <span className="bots-tree__tag">{msg.bots.view.masterTag}</span>}
@@ -111,7 +126,7 @@ export function BotTree({
   const drafting = draft !== null;
 
   return (
-    <nav className="bots-tree" aria-label={msg.bots.view.treeAria}>
+    <nav className="bots-tree" aria-label={msg.bots.view.treeAria} data-drafting={String(drafting)}>
       {header}
       <div className="bots-tree__list">
         {masters.map((master) => (
@@ -163,19 +178,7 @@ export function BotTree({
           </span>
         )}
       </div>
-      <footer className="bots-tree__footer">
-        <button
-          type="button"
-          className="bots-button bots-button--block"
-          data-testid="new-master"
-          disabled={!projectPath}
-          onClick={() => onNewBot(null)}
-        >
-          <IconPlus size={12} />
-          <span>{msg.bots.view.newMaster}</span>
-        </button>
-        {footer}
-      </footer>
+      {footer && <footer className="bots-tree__footer">{footer}</footer>}
     </nav>
   );
 }

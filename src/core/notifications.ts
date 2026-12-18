@@ -259,6 +259,36 @@ export function notifyPaneDone(
   }
 }
 
+/** The notification id of a bot's alerts: a click on it opens that bot. */
+export const BOT_NOTIFICATION_PREFIX = "bots:";
+
+/**
+ * A routine that found something (or broke), told like a finished turn:
+ * only when the user is not looking at the bots — with the window in front
+ * on the Bots view, the chat already shows it.
+ */
+export function notifyBotAlert(
+  alert: { botId: string; botName: string; title: string; text: string; error?: boolean },
+  context: { watching: boolean; windowFocused: boolean },
+): void {
+  if (context.watching && context.windowFocused) {
+    return;
+  }
+  const preferences = loadNotificationPreferences();
+  if (!preferences.enabled || !(alert.error ? preferences.errors : preferences.done)) {
+    return;
+  }
+  showNotification(
+    `${BOT_NOTIFICATION_PREFIX}${alert.botId}`,
+    { title: `${alert.botName} · ${alert.title}`, body: alert.text },
+    undefined,
+    preferences,
+  );
+  if (!context.windowFocused) {
+    requestAttention(preferences);
+  }
+}
+
 /** Forgets what was told about a session (closed, or restarted from scratch). */
 export function clearSessionNotification(sessionId: string): void {
   handledTones.delete(sessionId);

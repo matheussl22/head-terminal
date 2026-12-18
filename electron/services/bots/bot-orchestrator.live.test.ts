@@ -4,6 +4,7 @@ import path from "node:path";
 
 import { describe, expect, it } from "vitest";
 
+import type { BotsState } from "../../../src/types/bots";
 import { AgentProcessLauncher } from "./agent-process";
 import { BotOrchestrator } from "./bot-orchestrator";
 
@@ -16,6 +17,23 @@ import { BotOrchestrator } from "./bot-orchestrator";
  *     --config electron/services/vitest.config.ts bot-orchestrator.live
  */
 const profile = process.env.HT_BOTS_LIVE;
+
+/** Until the master, its quick lines and its tasks have been still for a
+ * few seconds: a finished task wakes the master ~1.5 s later. */
+async function quiet(orchestrator: BotOrchestrator, masterId: string, deadline: number): Promise<BotsState> {
+  let state = await orchestrator.getState();
+  let calm = 0;
+  while (Date.now() < deadline && calm < 3) {
+    await new Promise((resolve) => setTimeout(resolve, 2_000));
+    state = await orchestrator.getState();
+    const conversation = state.conversations[masterId];
+    const busy = conversation?.running
+      || (conversation?.quickReplies ?? 0) > 0
+      || Object.values(state.tasks).some((task) => task.status === "running");
+    calm = busy ? 0 : calm + 1;
+  }
+  return state;
+}
 
 describe.skipIf(!profile)("BotOrchestrator (live CLIs)", () => {
   it("a Claude master delegates an image to Codex and a file to Claude, in parallel", async () => {
@@ -52,14 +70,9 @@ describe.skipIf(!profile)("BotOrchestrator (live CLIs)", () => {
 
     await orchestrator.send(
       masterId,
-      "Delegue em paralelo, com wait=false nas duas e depois wait_for_tasks: (1) ao bot Texturas: gere uma textura simples de madeira, quadrada, e salve em assets/madeira.png; (2) ao bot Escritor: crie o arquivo notas.txt contendo a frase 'olá bots'. Depois responda com os caminhos.",
+      "Delegue em paralelo: (1) ao bot Texturas: gere uma textura simples de madeira, quadrada, e salve em assets/madeira.png; (2) ao bot Escritor: crie o arquivo notas.txt contendo a frase 'olá bots'. Quando terminarem, responda com os caminhos.",
     );
-    const deadline = Date.now() + 14 * 60_000;
-    let state = await orchestrator.getState();
-    while (state.conversations[masterId]?.running && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 2_000));
-      state = await orchestrator.getState();
-    }
+    const state = await quiet(orchestrator, masterId, Date.now() + 14 * 60_000);
     for (const item of state.conversations[masterId].items) {
       console.log(`[${item.kind}]`, "text" in item ? item.text : item.kind === "delegation" ? item.taskId : JSON.stringify(item.files));
     }
@@ -164,11 +177,7 @@ describe.skipIf(!profile)("BotOrchestrator (live CLIs)", () => {
     const runningAtSteer = state.conversations[masterId]?.running;
     await orchestrator.send(masterId, "Também crie um README.md curto na raiz explicando os dois arquivos.");
 
-    const deadline = Date.now() + 12 * 60_000;
-    while ((state.conversations[masterId]?.running || Object.values(state.tasks).some((task) => task.status === "running")) && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 2_000));
-      state = await orchestrator.getState();
-    }
+    state = await quiet(orchestrator, masterId, Date.now() + 12 * 60_000);
     const items = state.conversations[masterId].items;
     const report = {
       runningAtSteer,

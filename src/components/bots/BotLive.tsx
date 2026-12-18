@@ -373,7 +373,7 @@ function TeamRow({ task, state, now }: { task: BotTask; state: BotsState; now: n
         <span className="team-live__avatar" aria-hidden>
           <BotEngineIcon engine={bot?.engine ?? task.engine} size={12} />
         </span>
-        <strong className="team-live__name">{bot?.name ?? task.botName}</strong>
+        <strong className="team-live__name">{task.helper ? task.botName : (bot?.name ?? task.botName)}</strong>
         <PhaseIcon phase={phase} />
         <span className="team-live__text" title={line} lang={phase === "thinking" ? "en" : undefined}>
           {line}

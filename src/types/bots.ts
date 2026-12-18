@@ -35,6 +35,8 @@ export const BOT_INSTRUCTIONS_MAX_LENGTH = 8_000;
 export const BOT_MODEL_MAX_LENGTH = 128;
 /** What the user types to a master in one message. */
 export const BOT_MESSAGE_MAX_LENGTH = 20_000;
+/** The name a project's master gets when the project is opened. */
+export const DEFAULT_MASTER_NAME = "Master";
 /** `[A-Za-z0-9]` start, then letters, digits, `.`, `_`, `-`, `[`, `]`: what
  * model ids look like (`opus`, `claude-fable-5-2`, `opus[1m]`, `gpt-6.3-astra`). */
 export const BOT_MODEL_PATTERN = /^[A-Za-z0-9][\w.\-[\]]*$/u;
@@ -122,6 +124,12 @@ export interface BotTask {
   authRequired?: BotAuthRequired;
   files: BotFileOutput[];
   costUsd?: number | null;
+  /** A run of this routine (BotSchedule.id), not something the master asked. */
+  scheduleId?: string;
+  /** A helper the master started for work no bot of the team covers: it
+   * runs on the master's own account and model, and `botId` is the
+   * master's. */
+  helper?: boolean;
 }
 
 export const BOT_TASK_MAX_STEPS = 40;
@@ -176,7 +184,9 @@ export type BotChatItem =
    * delivered at the bot's next step (a master reads it mid-turn) or right
    * after the turn; then `pending` goes. */
   | { id: string; kind: "user"; text: string; at: number; pending?: boolean }
-  | { id: string; kind: "assistant"; text: string; at: number; taskId?: string }
+  /** `lane: "quick"`: a master's quick answer, written while its main line
+   * was busy (see BotConversation.quickReplies). */
+  | { id: string; kind: "assistant"; text: string; at: number; taskId?: string; lane?: "quick" }
   /** A tool the bot itself used ("Lendo main.ts"); shown dimmed. */
   | { id: string; kind: "step"; text: string; at: number; taskId?: string }
   /** Files a turn or a task produced (a texture Codex generated): shown like
@@ -221,6 +231,13 @@ export interface BotConversation {
   running: boolean;
   /** What the bot is doing in that turn right now; only while running. */
   activity?: BotActivity;
+  /**
+   * Masters only: quick answers being written right now. A message sent
+   * while the master's main line is busy is answered at once by a quick
+   * line of its own — which can also delegate, build the team and schedule —
+   * instead of waiting its turn.
+   */
+  quickReplies?: number;
 }
 
 /** A Claude profile as the renderer knows it (the names live there). */
@@ -253,7 +270,73 @@ export interface BotsState {
   conversations: Record<string, BotConversation>;
   /** By task id; the most recent ones only. */
   tasks: Record<string, BotTask>;
+  /** Every bot's routines, oldest first. */
+  schedules: BotSchedule[];
 }
+
+// ------------------------------------------------------------- routines
+
+/**
+ * When a routine runs, in the machine's local time:
+ * - `interval`: every `minutes`; optionally only on `days` (0 = Sunday) and
+ *   between `from` and `to` ("HH:MM", `from` before `to`);
+ * - `daily`: at `time` ("HH:MM") on `days`;
+ * - `once`: at `at` (ms since the epoch), then it turns itself off.
+ */
+export type BotScheduleCadence =
+  | { kind: "interval"; minutes: number; days?: number[]; from?: string; to?: string }
+  | { kind: "daily"; time: string; days: number[] }
+  | { kind: "once"; at: number };
+
+/**
+ * What a run says to the user:
+ * - `changes`: only when it found something that needs attention (a
+ *   monitor). A run with nothing new stays out of the chats.
+ * - `always`: every run reports (a daily summary).
+ */
+export type BotScheduleReport = "changes" | "always";
+
+export type BotScheduleRunStatus = "running" | "quiet" | "alert" | "error";
+
+export interface BotScheduleRun {
+  at: number;
+  finishedAt?: number;
+  /** `quiet`: nothing new; `alert`: it reported something. */
+  status: BotScheduleRunStatus;
+  /** The run's answer (or failure), shortened. */
+  summary?: string;
+  taskId?: string;
+}
+
+/** A routine: a task a bot runs on its own, on a schedule. */
+export interface BotSchedule {
+  id: string;
+  botId: string;
+  /** 1–60 chars: how the routine shows ("Monitorar PRs"). */
+  title: string;
+  /** What to do on every run, as a task the bot gets. */
+  prompt: string;
+  cadence: BotScheduleCadence;
+  report: BotScheduleReport;
+  enabled: boolean;
+  createdAt: number;
+  /** The master made it (through its tools), not the user's form. */
+  createdBy?: "user" | "master";
+  /** When it runs next; null while off (or a `once` already run). Main
+   * computes it: what the renderer sends is ignored. */
+  nextRunAt: number | null;
+  lastRun?: BotScheduleRun;
+}
+
+export const BOT_SCHEDULE_TITLE_MAX_LENGTH = 60;
+export const BOT_SCHEDULE_PROMPT_MAX_LENGTH = 8_000;
+/** Interval routines: from every 5 minutes to once a week. */
+export const BOT_SCHEDULE_MIN_MINUTES = 5;
+export const BOT_SCHEDULE_MAX_MINUTES = 7 * 24 * 60;
+/** How many routines one bot may have. */
+export const BOT_SCHEDULES_PER_BOT_MAX = 12;
+/** What a routine run answers when there is nothing to report. */
+export const BOT_SCHEDULE_QUIET_TOKEN = "NADA_NOVO";
 
 /** One model an engine offers, for the model picker. */
 export interface BotModelOption {
@@ -296,7 +379,10 @@ export type BotsEvent =
   | { type: "task"; task: BotTask }
   /** Just the live activity of a chat turn (`botId`) or a task (`taskId`):
    * frequent and small, so it does not resend the chat. Null: idle. */
-  | { type: "activity"; botId?: string; taskId?: string; activity: BotActivity | null };
+  | { type: "activity"; botId?: string; taskId?: string; activity: BotActivity | null }
+  /** A routine found something (or failed): worth a notification when the
+   * user is not looking at the bots. */
+  | { type: "alert"; botId: string; scheduleId: string; title: string; text: string; error?: boolean };
 
 /** A file the renderer can show inline: images and audio up to 25 MB. */
 export interface BotFilePreview {
@@ -309,8 +395,8 @@ export interface BotFilePreview {
  * the new state; the same state also arrives as a `state` event. */
 export interface BotsApi {
   getState(): Promise<BotsState>;
-  /** Opens a project folder (it must exist); a no-op for one already known,
-   * whatever its spelling. */
+  /** Opens a project folder (it must exist) with its master ready; a no-op
+   * for one already known, whatever its spelling. */
   addProject(path: string): Promise<BotsState>;
   /** Forgets a project and deletes its team and their conversations. The
    * folder itself is never touched. */
@@ -320,12 +406,15 @@ export interface BotsApi {
    * when the config is invalid (empty/duplicate name, a master without
    * folder, a child without master…). */
   saveBot(bot: BotConfig): Promise<BotsState>;
-  /** Deleting a master deletes its children and its conversation. */
+  /** Deleting a master deletes its children and its conversation. A
+   * project's only master cannot be deleted (remove the project instead). */
   deleteBot(botId: string): Promise<BotsState>;
-  /** A message to any bot. Idle, it starts a turn. Working, it is queued
-   * (the item shows `pending`) and handed over without waiting for the end:
-   * a master gets it at its next step, mid-turn; a child right after its
-   * current turn. Never rejects for being busy. */
+  /** A message to any bot. Idle, it starts a turn. Working, it is handed
+   * over without waiting for the end (the item shows `pending` meanwhile):
+   * a master reads it at its next step or, if that does not come within a
+   * moment, answers it at once on a quick line of its own; a Claude child
+   * reads it at its next step; a Codex child right after its current turn.
+   * Never rejects for being busy. */
   send(botId: string, text: string): Promise<void>;
   /** Stops the bot's turn (for a master, also every task it started). */
   stop(botId: string): Promise<void>;
@@ -335,6 +424,12 @@ export interface BotsApi {
    * name accounts the way the user does. Sent at start and on any change. */
   setClaudeProfiles(profiles: BotClaudeProfile[]): Promise<void>;
   cancelTask(taskId: string): Promise<void>;
+  /** Creates (unknown id) or updates a routine of a bot. Main checks it and
+   * computes when it runs next; throws a user-facing message. */
+  saveSchedule(schedule: BotSchedule): Promise<BotsState>;
+  deleteSchedule(scheduleId: string): Promise<BotsState>;
+  /** Runs a routine now, whatever its schedule (not while it runs). */
+  runScheduleNow(scheduleId: string): Promise<BotsState>;
   getAccounts(): Promise<BotAccountsInfo>;
   /** The models and reasoning levels a bot on this engine and account can
    * pick. Codex's come from its own model list (`~/.codex/models_cache.json`). */

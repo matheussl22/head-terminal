@@ -248,6 +248,9 @@ const api: HeadTerminalApi = {
     newConversation: (botId) =>
       ipcRenderer.invoke(IPC_CHANNELS.bots.newConversation, botId),
     cancelTask: (taskId) => ipcRenderer.invoke(IPC_CHANNELS.bots.cancelTask, taskId),
+    saveSchedule: (schedule) => ipcRenderer.invoke(IPC_CHANNELS.bots.saveSchedule, schedule),
+    deleteSchedule: (scheduleId) => ipcRenderer.invoke(IPC_CHANNELS.bots.deleteSchedule, scheduleId),
+    runScheduleNow: (scheduleId) => ipcRenderer.invoke(IPC_CHANNELS.bots.runScheduleNow, scheduleId),
     getAccounts: () => ipcRenderer.invoke(IPC_CHANNELS.bots.getAccounts),
     setClaudeProfiles: (profiles) =>
       ipcRenderer.invoke(IPC_CHANNELS.bots.setClaudeProfiles, profiles),

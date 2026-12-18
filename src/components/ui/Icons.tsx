@@ -71,6 +71,10 @@ import {
   Wrench,
   WrapText,
   X,
+  AlarmClock,
+  CirclePause,
+  CirclePlay,
+  Zap,
 } from "lucide-react";
 
 interface IconProps {
@@ -440,4 +444,22 @@ export function IconTool({ className, size = 14 }: IconProps) {
 /** A bot waiting on others (a master following its team). */
 export function IconWaiting({ className, size = 14 }: IconProps) {
   return <Hourglass className={className} size={size} aria-hidden />;
+}
+
+/** A routine: a bot's task on a schedule. */
+export function IconRoutine({ className, size = 14 }: IconProps) {
+  return <AlarmClock className={className} size={size} aria-hidden />;
+}
+
+export function IconPause({ className, size = 14 }: IconProps) {
+  return <CirclePause className={className} size={size} aria-hidden />;
+}
+
+export function IconPlay({ className, size = 14 }: IconProps) {
+  return <CirclePlay className={className} size={size} aria-hidden />;
+}
+
+/** A master's quick answer, written while its main line worked. */
+export function IconQuick({ className, size = 14 }: IconProps) {
+  return <Zap className={className} size={size} aria-hidden />;
 }

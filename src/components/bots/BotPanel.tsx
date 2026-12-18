@@ -5,11 +5,13 @@ import type { BotAccountsInfo, BotsState } from "../../types/bots";
 import { IconClose } from "../ui/Icons";
 import type { ClaudeProfileRef } from "./bot-accounts";
 import { BotEditor } from "./BotEditor";
+import { BotSchedules } from "./BotSchedules";
 
 /**
- * The settings beside the chat: the selected bot's form, or the one of a
- * bot being created. Shown only when asked for ("Configurar", "+ Bot"); what
- * the bot does lives in its chat. Below ~1150px it is a drawer over it.
+ * The settings beside the chat: the selected bot's form and its routines,
+ * or the form of a bot being created. Shown only when asked for
+ * ("Configurar", "+ Bot", the routines chip); what the bot does lives in its
+ * chat. Below ~1150px it is a drawer over it.
  */
 export function BotPanel({
   state,
@@ -53,15 +55,18 @@ export function BotPanel({
           accounts={accounts}
         />
       ) : bot ? (
-        <BotEditor
-          key={bot.id}
-          bot={bot}
-          parentId={bot.parentId}
-          projectPath={projectPath}
-          state={state}
-          profiles={profiles}
-          accounts={accounts}
-        />
+        <>
+          <BotEditor
+            key={bot.id}
+            bot={bot}
+            parentId={bot.parentId}
+            projectPath={projectPath}
+            state={state}
+            profiles={profiles}
+            accounts={accounts}
+          />
+          <BotSchedules key={`schedules:${bot.id}`} bot={bot} state={state} />
+        </>
       ) : null}
     </div>
   );

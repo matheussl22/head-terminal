@@ -1,6 +1,6 @@
 // Text for the bots view: the Terminais/Bots switch, the project picker, the
-// bot tree, the master's chat, the task cards, the bot editor and its
-// ready-made models.
+// bot tree, the master's chat, the task cards, the bot editor and the
+// routines.
 // `ptBR` is the source; `en` must have the very same keys (the type enforces
 // it). Text with a value in it is a function.
 const ptBR = {
@@ -63,7 +63,6 @@ const ptBR = {
     loadFailed: (message: string) => `Não foi possível carregar os bots: ${message}`,
     retry: "Tentar novamente",
     treeAria: "Bots",
-    newMaster: "Novo master",
     addChild: "Bot",
     addChildHint: (master: string) => `Novo bot no time de ${master}`,
     configure: "Configurar",
@@ -80,9 +79,9 @@ const ptBR = {
     body:
       "Abra a pasta de um projeto para montar o time de bots dele. O time fica salvo no Head Terminal, não dentro da pasta, então o git do projeto não muda.",
     openFolder: "Abrir pasta…",
-    teamTitle: "Crie o master deste projeto",
+    teamTitle: "Preparando o master…",
     teamBody:
-      "O master conversa com você e divide o trabalho entre os bots do time, todos rodando nesta pasta.",
+      "Todo projeto já vem com um master: ele conversa com você, monta o time, delega e agenda rotinas, tudo nesta pasta.",
   },
   projects: {
     label: "Projeto",
@@ -101,9 +100,8 @@ const ptBR = {
   editor: {
     newMasterTitle: "Novo master",
     newBotTitle: "Novo bot",
-    templates: "Modelos prontos",
     name: "Nome",
-    namePlaceholder: "Ex.: Programador",
+    namePlaceholder: "Ex.: Revisor de PRs",
     nameRequired: "Dê um nome ao bot.",
     engineAccount: "Motor e conta",
     engineAccountHint: "Usa uma conta em que você já está logado — sem login novo.",
@@ -124,7 +122,8 @@ const ptBR = {
     master: "Master",
     masterHint: "Quem delega tarefas a este bot.",
     instructions: "Instruções",
-    instructionsHintMaster: "Somadas ao prompt do master: como ele coordena o time.",
+    instructionsHintMaster:
+      "Opcional. O master já sabe coordenar; aqui vai o seu jeito (ex.: “sempre rode os testes antes de dizer que terminou”).",
     instructionsHintChild:
       "Vão antes de cada tarefa, e o master as lê para decidir a quem delegar.",
     count: (length: number, max: number) => `${length}/${max}`,
@@ -163,7 +162,7 @@ const ptBR = {
     newConversationConfirmMessage:
       "O bot esquece esta conversa. O que já foi feito continua no projeto.",
     stop: "Parar",
-    stopHint: "Interrompe o master e todas as tarefas que ele começou",
+    stopHint: "Interrompe o master, as respostas rápidas e as tarefas que ele começou (as rotinas seguem)",
     stopHintChild: "Interrompe a resposta deste bot",
     childEmpty: (name: string, runsOn: string) =>
       `Converse direto com ${name} (${runsOn}). O que ele gerar aparece aqui.`,
@@ -173,10 +172,13 @@ const ptBR = {
     // child right after the answer it is writing.
     placeholderRunning: (name: string, master: boolean) =>
       master
-        ? `Mande mais instruções — ${name} lê no próximo passo`
-        : `Mande mais instruções — ${name} lê assim que terminar esta resposta`,
-    queued: "na fila",
-    queuedHint: "Enviada enquanto o bot trabalhava: ele recebe no próximo passo",
+        ? `Pode mandar — ${name} responde na hora, mesmo trabalhando`
+        : `Mande mais instruções — ${name} lê no próximo passo`,
+    queued: "entregando…",
+    queuedHint: "O bot lê no próximo passo; se o master demorar, uma resposta rápida sai em seguida",
+    quickTag: "resposta rápida",
+    quickHint: "Respondida em paralelo, enquanto o master seguia com o que estava fazendo",
+    quickTyping: (name: string) => `${name} está respondendo…`,
     composerHint: "Enter envia · Shift+Enter quebra linha",
     voiceRecord: (shortcut: string) => `Ditar (${shortcut})`,
     voiceStop: (shortcut: string) => `Parar e transcrever (${shortcut})`,
@@ -191,9 +193,19 @@ const ptBR = {
     hideSteps: "Esconder passos",
     taskMissing: "Esta tarefa saiu do histórico.",
     emptyTitle: (name: string) => `${name} está pronto`,
-    emptyBody: "Peça algo ao master: ele divide o pedido e delega cada parte ao bot certo.",
+    emptyBody:
+      "Peça qualquer coisa. Ele responde na hora — mesmo no meio de um trabalho —, delega ao time, cria e ajusta bots e agenda rotinas.",
     team: "Time",
-    noChildren: "Este master ainda não tem bots. Crie um com “+ Bot” na lista à esquerda.",
+    noChildren:
+      "Ainda sem bots: o master trabalha com ajudantes na própria conta. Crie bots com “+ Bot” à esquerda, ou peça a ele.",
+    tryTitle: "Experimente",
+    suggestions: [
+      "Crie um bot revisor que confere as minhas mudanças antes de eu commitar",
+      "Em dias úteis, a cada 30 min das 9h às 18h, veja os PRs abertos e me avise dos que estão com CI falhando ou sem review há mais de 2 dias",
+      "Me explique a arquitetura deste projeto em 5 tópicos",
+    ],
+    routinesChip: (count: number) => `${count} ${count === 1 ? "rotina" : "rotinas"}`,
+    routinesChipHint: "Ver e ajustar as rotinas deste bot",
     you: "Você",
   },
   task: {
@@ -208,6 +220,7 @@ const ptBR = {
     seeLess: "ver menos",
     starting: "começando…",
     fromMaster: (name: string) => `Tarefa de ${name}`,
+    routine: (title: string) => `Rotina · ${title}`,
     openBotChat: (name: string) => `Abrir o chat de ${name} e acompanhar o trabalho`,
     result: "Resultado",
     open: "Abrir",
@@ -258,63 +271,77 @@ const ptBR = {
     more: (count: number) => `ver tudo (+${count} ${count === 1 ? "linha" : "linhas"})`,
     less: "ver menos",
   },
-  templates: {
-    director: {
-      label: "Diretor",
-      name: "Diretor",
-      instructions: [
-        "Você coordena um time de bots num projeto de jogo.",
-        "- Divida cada pedido em partes e delegue cada parte ao bot certo, lendo as instruções de cada um.",
-        "- Rode em paralelo o que for independente; espere só quando uma parte depende de outra.",
-        "- Diga a cada bot onde salvar o que ele produzir (caminho dentro do projeto).",
-        "- Confira o resultado de cada tarefa antes de seguir; peça ajustes se algo não bater.",
-        "- No fim, responda com um resumo curto e os caminhos dos arquivos criados ou alterados.",
-      ].join("\n"),
+  schedules: {
+    title: "Rotinas",
+    hint: "Tarefas que este bot roda sozinho, num horário: monitorar PRs, um resumo diário, um lembrete.",
+    empty: "Nenhuma rotina ainda. O master também cria rotinas quando você pede (“a cada 15 min, veja…”).",
+    add: "Nova rotina",
+    edit: "Editar",
+    runNow: "Rodar agora",
+    running: "rodando agora",
+    delete: "Excluir",
+    deleteTitle: (title: string) => `Excluir a rotina “${title}”?`,
+    deleteMessage: "As execuções que já avisaram algo continuam no chat.",
+    pause: "Pausar",
+    resume: "Retomar",
+    paused: "pausada",
+    byMaster: "criada pelo master",
+    formNew: "Nova rotina",
+    formEdit: "Editar rotina",
+    name: "Nome",
+    namePlaceholder: "Ex.: Monitorar PRs",
+    prompt: "O que fazer em cada execução",
+    promptPlaceholder:
+      "Ex.: Liste os PRs abertos com gh pr list. Avise dos que estão com CI falhando ou sem review há mais de 2 dias, com o link de cada um.",
+    promptHint: "Escreva como uma tarefa completa: o bot não vê o chat. Diga as condições exatas de alerta.",
+    when: "Quando",
+    kind: {
+      interval: "A cada",
+      daily: "Todo dia",
+      once: "Uma vez",
     },
-    programmer: {
-      label: "Programador",
-      name: "Programador",
-      instructions: [
-        "Você implementa o código e a lógica do jogo neste projeto.",
-        "- Faça mudanças pequenas e verificadas; siga o estilo do código que já existe.",
-        "- Rode os testes ou o build quando houver, antes de responder.",
-        "- Responda com o que mudou e a lista dos arquivos alterados.",
-      ].join("\n"),
+    minutes: "min",
+    hours: "h",
+    custom: "Outro",
+    window: "Só em dias e horários definidos",
+    days: "Dias",
+    from: "das",
+    to: "às",
+    allDays: "Todo dia",
+    weekdays: "Dias úteis",
+    dayShort: ["D", "S", "T", "Q", "Q", "S", "S"],
+    dayNames: ["domingo", "segunda", "terça", "quarta", "quinta", "sexta", "sábado"],
+    time: "Horário",
+    date: "Data e hora",
+    report: "Avisar",
+    reportChanges: "Só novidades",
+    reportChangesHint: "Ideal para monitorar: uma execução sem nada novo não aparece no chat.",
+    reportAlways: "Sempre",
+    reportAlwaysHint: "Toda execução manda o resultado (ex.: um resumo diário).",
+    create: "Agendar",
+    save: "Salvar",
+    saving: "Salvando…",
+    cancel: "Cancelar",
+    preview: (when: string) => `Primeira execução: ${when}`,
+    previewNone: "Não vai rodar com essa configuração.",
+    next: (when: string) => `próxima ${when}`,
+    never: "ainda não rodou",
+    last: {
+      quiet: (when: string) => `${when} · nada novo`,
+      alert: (when: string) => `${when} · avisou`,
+      error: (when: string) => `${when} · falhou`,
+      running: "rodando agora",
     },
-    textures: {
-      label: "Texturas",
-      name: "Texturas",
-      instructions: [
-        "Você gera texturas e imagens para o jogo com a sua ferramenta nativa de geração de imagem.",
-        "- Texturas seamless/tileable quando fizer sentido; luz uniforme, sem sombras marcadas; vista ortográfica.",
-        "- Salve em PNG no caminho pedido, dentro do projeto (crie as pastas se faltar).",
-        "- Responda com os caminhos dos arquivos gerados.",
-      ].join("\n"),
-    },
-    audio: {
-      label: "Áudio",
-      name: "Áudio",
-      instructions: [
-        "Você produz o áudio do jogo com o que existe nesta máquina (não há geração de áudio nativa).",
-        "- Efeitos sonoros: sintetize por script (por exemplo, Python gerando WAV com numpy ou só a biblioteca padrão).",
-        "- Vozes e narração: use o TTS do sistema, em português do Brasil natural; o texto da tarefa é o que será falado.",
-        "- Salve no caminho pedido, dentro do projeto, e responda com os caminhos dos arquivos.",
-      ].join("\n"),
-    },
-    reviewer: {
-      label: "Revisor",
-      name: "Revisor",
-      instructions: [
-        "Você revisa as mudanças do projeto.",
-        "- Aponte problemas concretos: bugs, casos esquecidos, código que não bate com o pedido.",
-        "- Diga onde (arquivo e linha) e por quê; não reescreva nada.",
-      ].join("\n"),
-    },
-    blank: {
-      label: "Em branco",
-      name: "",
-      instructions: "",
-    },
+    everyMinutes: (minutes: number) =>
+      minutes % 60 === 0 ? `a cada ${minutes / 60} h` : `a cada ${minutes} min`,
+    dailyAt: (days: string, time: string) => `${days} às ${time}`,
+    onceAt: (when: string) => `uma vez, ${when}`,
+    windowText: (days: string, from: string, to: string) => `${days}, ${from}–${to}`,
+    daysAll: "todo dia",
+    daysWeekdays: "dias úteis",
+    today: "hoje",
+    tomorrow: "amanhã",
+    treeHint: (next: string) => `Rotina: ${next}`,
   },
 };
 
@@ -375,7 +402,6 @@ const en: typeof ptBR = {
     loadFailed: (message) => `Couldn't load the bots: ${message}`,
     retry: "Try again",
     treeAria: "Bots",
-    newMaster: "New master",
     addChild: "Bot",
     addChildHint: (master) => `New bot on ${master}'s team`,
     configure: "Configure",
@@ -392,9 +418,9 @@ const en: typeof ptBR = {
     body:
       "Open a project's folder to build its bot team. The team is kept in Head Terminal, not inside the folder, so the project's git doesn't change.",
     openFolder: "Open folder…",
-    teamTitle: "Create this project's master",
+    teamTitle: "Preparing the master…",
     teamBody:
-      "The master chats with you and splits the work among the team's bots, all running in this folder.",
+      "Every project comes with a master: it talks with you, builds the team, delegates and schedules routines, all in this folder.",
   },
   projects: {
     label: "Project",
@@ -413,9 +439,8 @@ const en: typeof ptBR = {
   editor: {
     newMasterTitle: "New master",
     newBotTitle: "New bot",
-    templates: "Ready-made models",
     name: "Name",
-    namePlaceholder: "E.g. Programmer",
+    namePlaceholder: "E.g. PR reviewer",
     nameRequired: "Give the bot a name.",
     engineAccount: "Engine and account",
     engineAccountHint: "Uses an account you are already signed in to — no new sign-in.",
@@ -436,7 +461,8 @@ const en: typeof ptBR = {
     master: "Master",
     masterHint: "Who delegates tasks to this bot.",
     instructions: "Instructions",
-    instructionsHintMaster: "Added to the master's prompt: how it runs the team.",
+    instructionsHintMaster:
+      "Optional. The master already knows how to coordinate; this is your way (e.g. “always run the tests before saying it is done”).",
     instructionsHintChild:
       "Go before every task, and the master reads them to choose whom to delegate to.",
     count: (length, max) => `${length}/${max}`,
@@ -475,18 +501,21 @@ const en: typeof ptBR = {
     newConversationConfirmMessage:
       "The bot forgets this conversation. What was already made stays in the project.",
     stop: "Stop",
-    stopHint: "Stops the master and every task it started",
+    stopHint: "Stops the master, its quick answers and the tasks it started (routines go on)",
     stopHintChild: "Stops this bot's answer",
     childEmpty: (name, runsOn) =>
       `Talk directly with ${name} (${runsOn}). What it makes shows up here.`,
     working: "working",
     placeholder: (name) => `Message ${name}…`,
-    placeholderRunning: (name, master) =>
+    placeholderRunning: (name: string, master: boolean) =>
       master
-        ? `Send more instructions — ${name} reads them at its next step`
-        : `Send more instructions — ${name} reads them once this answer is done`,
-    queued: "queued",
-    queuedHint: "Sent while the bot was working: it gets it at its next step",
+        ? `Go ahead — ${name} answers right away, even while working`
+        : `Send more instructions — ${name} reads them at its next step`,
+    queued: "delivering…",
+    queuedHint: "The bot reads it at its next step; if the master takes long, a quick answer follows",
+    quickTag: "quick answer",
+    quickHint: "Answered in parallel, while the master went on with what it was doing",
+    quickTyping: (name: string) => `${name} is answering…`,
     composerHint: "Enter sends · Shift+Enter for a new line",
     voiceRecord: (shortcut) => `Dictate (${shortcut})`,
     voiceStop: (shortcut) => `Stop and transcribe (${shortcut})`,
@@ -501,9 +530,19 @@ const en: typeof ptBR = {
     hideSteps: "Hide steps",
     taskMissing: "This task is no longer in the history.",
     emptyTitle: (name) => `${name} is ready`,
-    emptyBody: "Ask the master for something: it splits the request and hands each part to the right bot.",
+    emptyBody:
+      "Ask anything. It answers right away — even in the middle of a job —, delegates to the team, creates and adjusts bots and schedules routines.",
     team: "Team",
-    noChildren: "This master has no bots yet. Create one with “+ Bot” in the list on the left.",
+    noChildren:
+      "No bots yet: the master works with helpers on its own account. Create bots with “+ Bot” on the left, or ask it to.",
+    tryTitle: "Try",
+    suggestions: [
+      "Create a reviewer bot that checks my changes before I commit",
+      "On weekdays, every 30 min from 9am to 6pm, check the open PRs and tell me about those with failing CI or no review for over 2 days",
+      "Explain this project's architecture in 5 points",
+    ],
+    routinesChip: (count: number) => `${count} ${count === 1 ? "routine" : "routines"}`,
+    routinesChipHint: "See and adjust this bot's routines",
     you: "You",
   },
   task: {
@@ -517,7 +556,8 @@ const en: typeof ptBR = {
     seeMore: "see more",
     seeLess: "see less",
     starting: "starting…",
-    fromMaster: (name) => `Task from ${name}`,
+    fromMaster: (name: string) => `Task from ${name}`,
+    routine: (title: string) => `Routine · ${title}`,
     openBotChat: (name) => `Open ${name}'s chat and follow the work`,
     result: "Result",
     open: "Open",
@@ -568,63 +608,77 @@ const en: typeof ptBR = {
     more: (count: number) => `see all (+${count} ${count === 1 ? "line" : "lines"})`,
     less: "see less",
   },
-  templates: {
-    director: {
-      label: "Director",
-      name: "Director",
-      instructions: [
-        "You run a team of bots on a game project.",
-        "- Split each request into parts and hand each part to the right bot, going by each one's instructions.",
-        "- Run independent parts in parallel; wait only when one part depends on another.",
-        "- Tell each bot where to save what it makes (a path inside the project).",
-        "- Check each task's result before moving on; ask for changes when something is off.",
-        "- At the end, answer with a short summary and the paths of the files created or changed.",
-      ].join("\n"),
+  schedules: {
+    title: "Routines",
+    hint: "Tasks this bot runs on its own, on a schedule: watch PRs, a daily summary, a reminder.",
+    empty: "No routines yet. The master also creates routines when you ask (“every 15 min, check…”).",
+    add: "New routine",
+    edit: "Edit",
+    runNow: "Run now",
+    running: "running now",
+    delete: "Delete",
+    deleteTitle: (title: string) => `Delete the routine “${title}”?`,
+    deleteMessage: "Runs that already reported something stay in the chat.",
+    pause: "Pause",
+    resume: "Resume",
+    paused: "paused",
+    byMaster: "created by the master",
+    formNew: "New routine",
+    formEdit: "Edit routine",
+    name: "Name",
+    namePlaceholder: "E.g. Watch PRs",
+    prompt: "What to do on every run",
+    promptPlaceholder:
+      "E.g. List the open PRs with gh pr list. Report those with failing CI or no review for over 2 days, with each link.",
+    promptHint: "Write it as a complete task: the bot does not see the chat. Say the exact alert conditions.",
+    when: "When",
+    kind: {
+      interval: "Every",
+      daily: "Daily",
+      once: "Once",
     },
-    programmer: {
-      label: "Programmer",
-      name: "Programmer",
-      instructions: [
-        "You implement the game's code and logic in this project.",
-        "- Make small, verified changes; follow the style of the existing code.",
-        "- Run the tests or the build when there are any, before answering.",
-        "- Answer with what changed and the list of files you touched.",
-      ].join("\n"),
+    minutes: "min",
+    hours: "h",
+    custom: "Other",
+    window: "Only on set days and hours",
+    days: "Days",
+    from: "from",
+    to: "to",
+    allDays: "Every day",
+    weekdays: "Weekdays",
+    dayShort: ["S", "M", "T", "W", "T", "F", "S"],
+    dayNames: ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"],
+    time: "Time",
+    date: "Date and time",
+    report: "Report",
+    reportChanges: "Only news",
+    reportChangesHint: "Made for watching: a run with nothing new stays out of the chat.",
+    reportAlways: "Always",
+    reportAlwaysHint: "Every run sends its result (e.g. a daily summary).",
+    create: "Schedule",
+    save: "Save",
+    saving: "Saving…",
+    cancel: "Cancel",
+    preview: (when: string) => `First run: ${when}`,
+    previewNone: "It will not run with these settings.",
+    next: (when: string) => `next ${when}`,
+    never: "has not run yet",
+    last: {
+      quiet: (when: string) => `${when} · nothing new`,
+      alert: (when: string) => `${when} · reported`,
+      error: (when: string) => `${when} · failed`,
+      running: "running now",
     },
-    textures: {
-      label: "Textures",
-      name: "Textures",
-      instructions: [
-        "You make textures and images for the game with your built-in image generation tool.",
-        "- Seamless/tileable textures when it makes sense; even lighting, no strong shadows; orthographic view.",
-        "- Save as PNG at the requested path, inside the project (create missing folders).",
-        "- Answer with the paths of the generated files.",
-      ].join("\n"),
-    },
-    audio: {
-      label: "Audio",
-      name: "Audio",
-      instructions: [
-        "You make the game's audio with what this machine has (there is no built-in audio generation).",
-        "- Sound effects: synthesize them with a script (for instance Python writing a WAV with numpy or the standard library).",
-        "- Voices and narration: use the system's text-to-speech; the task's text is what gets spoken.",
-        "- Save at the requested path, inside the project, and answer with the paths of the files.",
-      ].join("\n"),
-    },
-    reviewer: {
-      label: "Reviewer",
-      name: "Reviewer",
-      instructions: [
-        "You review the project's changes.",
-        "- Point out concrete problems: bugs, missed cases, code that doesn't match the request.",
-        "- Say where (file and line) and why; don't rewrite anything.",
-      ].join("\n"),
-    },
-    blank: {
-      label: "Blank",
-      name: "",
-      instructions: "",
-    },
+    everyMinutes: (minutes: number) =>
+      minutes % 60 === 0 ? `every ${minutes / 60} h` : `every ${minutes} min`,
+    dailyAt: (days: string, time: string) => `${days} at ${time}`,
+    onceAt: (when: string) => `once, ${when}`,
+    windowText: (days: string, from: string, to: string) => `${days}, ${from}–${to}`,
+    daysAll: "every day",
+    daysWeekdays: "weekdays",
+    today: "today",
+    tomorrow: "tomorrow",
+    treeHint: (next: string) => `Routine: ${next}`,
   },
 };
 

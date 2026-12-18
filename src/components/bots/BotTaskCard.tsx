@@ -13,6 +13,7 @@ import {
   IconFile,
   IconFolderOpen,
   IconImage,
+  IconRoutine,
 } from "../ui/Icons";
 import { ActivityLine, useNow } from "./BotActivity";
 import { BotEngineIcon } from "./BotEngineIcon";
@@ -273,7 +274,8 @@ export interface TaskShownInLog {
  * - `compact`, the master's chat — the surface view: who, how long, the last
  *   thing it did, the result folded and the files as thumbnails; the bot's
  *   name opens its own chat, where the work is followed step by step.
- * - `header`, the child's chat — "Tarefa de Diretor" over the work itself:
+ * - `header`, the child's chat — "Tarefa de Master" (or "Rotina · X") over
+ *   the work itself:
  *   the task (folded when long), its status and clock, and what the log
  *   under it does not already show.
  */
@@ -296,6 +298,10 @@ export const BotTaskCard = memo(function BotTaskCard({
   const [cancelling, setCancelling] = useState(false);
   const running = task.status === "running";
   const now = useNow(running);
+  // A routine's run is told by the routine's name.
+  const routineTitle = useBotsStore((store) =>
+    task.scheduleId ? store.state?.schedules?.find((item) => item.id === task.scheduleId)?.title : undefined,
+  );
 
   const cancel = async () => {
     setCancelling(true);
@@ -336,7 +342,16 @@ export const BotTaskCard = memo(function BotTaskCard({
     return (
       <article {...common} className={`bot-task bot-task--header bot-task--${task.status}`}>
         <header className="bot-task__header">
-          <span className="bot-task__title">{msg.bots.task.fromMaster(masterName)}</span>
+          <span className="bot-task__title">
+            {routineTitle ? (
+              <>
+                <IconRoutine size={12} />
+                {msg.bots.task.routine(routineTitle)}
+              </>
+            ) : (
+              msg.bots.task.fromMaster(masterName)
+            )}
+          </span>
           <TaskStatus task={task} now={now} />
           {cancelButton}
         </header>
@@ -406,6 +421,12 @@ export const BotTaskCard = memo(function BotTaskCard({
         >
           {task.botName}
         </button>
+        {routineTitle && (
+          <span className="bot-task__routine" title={msg.bots.task.routine(routineTitle)}>
+            <IconRoutine size={11} />
+            <span>{routineTitle}</span>
+          </span>
+        )}
         <TaskStatus task={task} now={now} />
         {cancelButton}
       </header>

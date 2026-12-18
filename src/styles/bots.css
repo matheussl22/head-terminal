@@ -1705,18 +1705,6 @@
   white-space: nowrap;
 }
 
-.bot-editor__templates {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.bot-editor__chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
 .bot-editor__actions {
   display: flex;
   align-items: center;

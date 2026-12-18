@@ -90,8 +90,11 @@ export function describeClaudeTool(name: string, input: Record<string, unknown>)
       switch (mcp[2]) {
         case "delegate_task":
           return activity.delegating(bot);
-        case "wait_for_tasks":
-          return null;
+        case "message_task":
+          return activity.steering(bot);
+        case "create_schedule":
+        case "update_schedule":
+          return activity.scheduling(str(input, "title") || null);
         case "list_bots":
         case "list_bot_options":
           return activity.checkingTeam;

@@ -223,6 +223,9 @@ export interface IpcServices {
     newConversation(botId: string): Promise<void>;
     setClaudeProfiles(profiles: BotClaudeProfile[]): Promise<void>;
     cancelTask(taskId: string): Promise<void>;
+    saveSchedule(schedule: unknown): Promise<BotsState>;
+    deleteSchedule(scheduleId: string): Promise<BotsState>;
+    runScheduleNow(scheduleId: string): Promise<BotsState>;
     getAccounts(): Promise<BotAccountsInfo>;
     listModels(engine: "claude" | "codex", accountId: string): Promise<BotModelCatalog>;
     readPreview(path: string): Promise<BotFilePreview | null>;
@@ -806,6 +809,15 @@ export function registerIpc({
   });
   handle(IPC_CHANNELS.bots.cancelTask, (_event, value) =>
     services.bots?.cancelTask(asString(value, "taskId", { maxLength: 64 })) ?? unsupported("bots.cancelTask"),
+  );
+  handle(IPC_CHANNELS.bots.saveSchedule, (_event, value) =>
+    services.bots?.saveSchedule(asRecord(value, "schedule")) ?? unsupported("bots.saveSchedule"),
+  );
+  handle(IPC_CHANNELS.bots.deleteSchedule, (_event, value) =>
+    services.bots?.deleteSchedule(botId(value, "scheduleId")) ?? unsupported("bots.deleteSchedule"),
+  );
+  handle(IPC_CHANNELS.bots.runScheduleNow, (_event, value) =>
+    services.bots?.runScheduleNow(botId(value, "scheduleId")) ?? unsupported("bots.runScheduleNow"),
   );
   handle(IPC_CHANNELS.bots.getAccounts, () =>
     services.bots?.getAccounts() ?? unsupported("bots.getAccounts"),

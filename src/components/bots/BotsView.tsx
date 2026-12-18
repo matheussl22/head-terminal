@@ -9,7 +9,7 @@ import {
 import { useSessionStore } from "../../core/session-manager";
 import { msg } from "../../i18n";
 import { useLocale } from "../../i18n/react";
-import { IconBot, IconFolder, IconFolderOpen, IconPlus } from "../ui/Icons";
+import { IconBot, IconFolder, IconFolderOpen } from "../ui/Icons";
 import type { ClaudeProfileRef } from "./bot-accounts";
 import { BotChat } from "./BotChat";
 import { BotPanel } from "./BotPanel";
@@ -115,8 +115,9 @@ function NoProject({ onOpen, error }: { onOpen: () => void; error: string | null
   );
 }
 
-/** A project with no master yet: the one thing to do there. */
-function NoTeam({ projectPath, onNewMaster }: { projectPath: string; onNewMaster: () => void }) {
+/** A project whose master main is still making (it makes one for every
+ * project it opens). */
+function NoTeam({ projectPath }: { projectPath: string }) {
   return (
     <div className="bots-view__placeholder">
       <div className="bots-empty">
@@ -126,16 +127,6 @@ function NoTeam({ projectPath, onNewMaster }: { projectPath: string; onNewMaster
           <IconFolder size={12} />
           <span>{projectPath}</span>
         </span>
-        <div className="bots-empty__actions">
-          <button
-            type="button"
-            className="bots-button bots-button--primary bots-button--large"
-            onClick={onNewMaster}
-          >
-            <IconPlus size={14} />
-            <span>{msg.bots.view.newMaster}</span>
-          </button>
-        </div>
       </div>
     </div>
   );
@@ -307,7 +298,7 @@ export function BotsView({ active }: { active: boolean }) {
             onTogglePanel={() => (panelShown ? closePanel() : setPanelOpen(true))}
           />
         ) : (
-          <NoTeam projectPath={activeProjectPath} onNewMaster={() => newBot(null)} />
+          <NoTeam projectPath={activeProjectPath} />
         )}
       </div>
       {panelShown && (

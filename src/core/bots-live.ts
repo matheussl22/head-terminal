@@ -28,7 +28,8 @@ export interface LiveWork {
 }
 
 /** The bot's work right now: its chat's turn first (a direct message), else
- * the newest task of its own that runs. Null while it is idle. */
+ * the newest task of its own that runs — a master's helpers are its team's
+ * work, not its own. Null while it is idle. */
 export function liveWorkOf(state: BotsState, bot: Pick<BotConfig, "id">): LiveWork | null {
   const conversation = state.conversations[bot.id];
   if (conversation?.running) {
@@ -48,7 +49,7 @@ export function liveWorkOf(state: BotsState, bot: Pick<BotConfig, "id">): LiveWo
       startedAt,
     };
   }
-  const task = runningTasks(state, (candidate) => candidate.botId === bot.id)[0];
+  const task = runningTasks(state, (candidate) => candidate.botId === bot.id && !candidate.helper)[0];
   if (task) {
     return {
       key: `t:${task.id}`,

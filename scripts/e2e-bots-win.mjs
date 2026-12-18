@@ -44,9 +44,9 @@
 //
 // Isolation: every scenario boots its own app on a fresh userData
 // (<out>/<scenario>/user-data) with its own project folder
-// (<out>/<scenario>/project). Bot names are unique across the whole app, and
-// parallel and steer both need "Modelagem"/"Texturas" by name (the prompts
-// say so); a fresh app also means a master still running from one scenario
+// (<out>/<scenario>/project). Bot names are unique per project, and every
+// project comes with its "Master"; parallel and steer both need
+// "Modelagem"/"Texturas" by name (the prompts say so); a fresh app also means a master still running from one scenario
 // cannot leak into the next, and "the panel starts closed" / empty states
 // are deterministic. The extra boot (~30–60 s) is small next to the live runs.
 //
@@ -130,7 +130,9 @@ const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 const BOTS_CONTRACT = [
   "view-switch-terminals", "view-switch-bots",
   "project-picker", "project-option", "project-open",
-  "bot-row", "new-master", "new-child",
+  "bot-row", "new-child", "bot-row-routine",
+  "schedule-add", "schedule-editor", "schedule-title", "schedule-prompt", "schedule-kind-daily", "schedule-save",
+  "schedule-card", "schedule-toggle", "schedule-delete", "chat-routines", "chat-suggestion",
   "bot-chat", "chat-item", "task-card", "task-card-bot", "chat-file",
   "composer-input", "composer-send", "composer-mic", "chat-stop", "chat-new",
   "model-picker", "model-picker-effort", "model-picker-option",
@@ -1027,15 +1029,12 @@ async function selectBotRow(ctx, botId, name) {
   );
 }
 
-/** The editor, through the UI: "+ master" or "+ bot" on a master, name,
- * engine/account, optional model and instructions, "Salvar". */
-async function createBotViaUi(ctx, { parentId = null, name, engineValue = null, model = null, instructions = null }) {
+/** The editor, through the UI: "+ bot" on a master, name, engine/account,
+ * optional model and instructions, "Salvar". (Masters are not created by
+ * hand: every project comes with one — see projectMaster.) */
+async function createBotViaUi(ctx, { parentId, name, engineValue = null, model = null, instructions = null }) {
   await closePanelIfOpen(ctx);
-  if (parentId) {
-    await ctx.click(T("new-child", { masterId: parentId }), { label: `new-child do master ${parentId}` });
-  } else {
-    await ctx.click(T("new-master"));
-  }
+  await ctx.click(T("new-child", { masterId: parentId }), { label: `new-child do master ${parentId}` });
   const panel = T("bot-panel", {}, { visible: true });
   await ctx.waitVisible(T("editor-name", {}, { within: panel }), "bot-panel aberto com o editor (editor-name)");
   await ctx.type(T("editor-name", {}, { within: panel }), name);
@@ -1072,6 +1071,20 @@ async function createBotViaUi(ctx, { parentId = null, name, engineValue = null, 
   );
   await ctx.waitVisible(T("bot-row", { botId: saved.bot.id }), `bot-row de "${name}" na árvore`);
   return saved.bot;
+}
+
+/** The master main makes for every project it opens, once it is in the
+ * tree. */
+async function projectMaster(ctx, projectPath) {
+  const mine = (bot) => normPath(bot.cwd || "") === normPath(projectPath);
+  const masters = await ctx.waitFor(
+    `o master padrão do projeto ${projectPath} no estado`,
+    `window.headTerminal.bots.getState().then((s) => s.bots.filter((b) => b.parentId === null))`,
+    { awaitPromise: true, predicate: (list) => Array.isArray(list) && list.some(mine), timeout: 15_000 },
+  );
+  const found = masters.find(mine);
+  await ctx.waitVisible(T("bot-row", { botId: found.id }), `bot-row do master padrão ("${found.name}")`);
+  return found;
 }
 
 async function sendMessage(ctx, botId, text) {
@@ -1348,8 +1361,19 @@ async function scenarioUi(ctx) {
   const codexAvailable = accounts?.codex?.available === true;
   rec.counts.codexAvailable = codexAvailable;
 
-  const master = await ctx.step("criar master pela UI", () => createBotViaUi(ctx, { name: "Mestre E2E" }));
-  await ctx.waitVisible(T("bot-chat", { botId: master.id }), "bot-chat do master recém-criado");
+  const master = await ctx.step("o projeto já vem com o master", async () => {
+    const found = await projectMaster(ctx, project.path);
+    if (found.name !== "Master" || found.engine !== "claude") {
+      throw fatal(`O master padrão veio como ${found.name}/${found.engine}; esperava Master/claude`);
+    }
+    if ((await ctx.count(T("new-master"))) > 0) throw fatal("Ainda há um botão new-master: o master é criado sozinho");
+    await ctx.waitVisible(T("bot-chat", { botId: found.id }), "bot-chat do master padrão");
+    // An empty master chat offers things to try.
+    const suggestions = await ctx.count(T("chat-suggestion", {}, { visible: true }));
+    if (suggestions < 2) ctx.warn(`o chat vazio do master mostrou ${suggestions} chat-suggestion (esperava ≥2)`);
+    await ctx.shot("master-padrao");
+    return found;
+  });
   const childClaude = await ctx.step("criar filho Claude pela UI", () =>
     createBotViaUi(ctx, { parentId: master.id, name: "Filho Claude" }));
   const childCodex = await ctx.step("criar filho Codex pela UI", async () => {
@@ -1548,6 +1572,57 @@ async function scenarioUi(ctx) {
     await ctx.shot("uso");
   });
 
+  await ctx.step("rotinas: agendar pelo painel, pausar e excluir", async () => {
+    await selectBotRow(ctx, childClaude.id, childClaude.name);
+    await ctx.click(T("bot-panel-toggle"));
+    const panel = T("bot-panel", {}, { visible: true });
+    await ctx.waitVisible(T("schedule-add", {}, { within: panel }), "schedule-add no painel do filho");
+    await ctx.click(T("schedule-add", {}, { within: panel }));
+    await ctx.waitVisible(T("schedule-editor", {}, { within: panel }), "formulário da rotina");
+    await ctx.type(T("schedule-title", {}, { within: panel }), "Vigiar PRs");
+    await ctx.type(
+      T("schedule-prompt", {}, { within: panel }),
+      "Liste os PRs abertos com gh pr list e avise dos que estão com CI falhando.",
+    );
+    // Daily, not "every 30 min": an interval routine runs at once when saved,
+    // and this scenario must not start a real CLI.
+    await ctx.click(T("schedule-kind-daily", {}, { within: panel }));
+    await ctx.shot("rotina-formulario");
+    await ctx.click(T("schedule-save", {}, { within: panel }));
+    const saved = await ctx.waitFor(
+      "rotina salva no main",
+      `window.headTerminal.bots.getState().then((s) => (s.schedules || []).find((r) => r.title === "Vigiar PRs") || null)`,
+      { awaitPromise: true, predicate: Boolean, timeout: 10_000 },
+    );
+    if (saved.botId !== childClaude.id || saved.cadence?.kind !== "daily" || saved.cadence?.time !== "09:00") {
+      throw fatal(`Rotina salva diferente do formulário: ${JSON.stringify(saved)}`);
+    }
+    if (saved.lastRun) throw fatal(`A rotina diária rodou ao ser salva: ${JSON.stringify(saved.lastRun)}`);
+    await ctx.waitVisible(T("schedule-card", {}, { within: panel }), "cartão da rotina");
+    await ctx.shot("rotina-salva");
+    await ctx.click(T("schedule-toggle", {}, { within: panel }));
+    await ctx.waitFor(
+      "rotina pausada",
+      `window.headTerminal.bots.getState().then((s) => ((s.schedules || []).find((r) => r.title === "Vigiar PRs") || {}).enabled)`,
+      { awaitPromise: true, predicate: (enabled) => enabled === false, timeout: 10_000 },
+    );
+    await ctx.waitVisible(T("chat-routines"), "chip de rotinas no cabeçalho do chat");
+    await ctx.shot("rotina-pausada");
+    await ctx.click(T("schedule-delete", {}, { within: panel }));
+    await ctx.waitFor(
+      "diálogo de confirmação aberto",
+      `Boolean(document.querySelector(".confirm-dialog"))`,
+      { predicate: Boolean, timeout: 5_000 },
+    );
+    await ctx.ev(`(document.querySelector(".confirm-dialog__actions button:last-child").click(), true)`);
+    await ctx.waitFor(
+      "rotina excluída",
+      `window.headTerminal.bots.getState().then((s) => (s.schedules || []).length)`,
+      { awaitPromise: true, predicate: (count) => count === 0, timeout: 10_000 },
+    );
+    await closePanelIfOpen(ctx);
+  });
+
   await ctx.step("clicar num filho abre o chat dele", async () => {
     await selectBotRow(ctx, childClaude.id, childClaude.name);
     if (await panelOpen(ctx)) throw fatal("Selecionar o filho deixou o bot-panel aberto; devia começar fechado");
@@ -1580,23 +1655,12 @@ async function scenarioTeam(ctx) {
   await ctx.step("abrir Bots e o projeto", async () => {
     await openBotsView(ctx);
     await addProjectApi(ctx, ctx.projectDir);
-    await ctx.waitVisible(T("new-master"), "new-master no projeto vazio");
   });
-  const master = await ctx.step("criar o master pela UI", async () => {
-    const created = await createBotViaUi(ctx, {
-      name: "Diretor",
-      engineValue: PROFILE_ID === "default" ? null : `claude:${PROFILE_ID}`,
-      model: MASTER_MODEL,
-    });
-    if (created.accountId !== PROFILE_ID) {
-      throw fatal(`O master foi salvo na conta ${created.accountId}, não na ${PROFILE_ID} escolhida no editor-engine`);
-    }
-    if (created.model !== MASTER_MODEL) {
-      ctx.warn(`o editor salvou model="${created.model}"; acerto para "${MASTER_MODEL}" pela API`);
-      await saveBotApi(ctx, { ...created, model: MASTER_MODEL });
-      return { ...created, model: MASTER_MODEL };
-    }
-    return created;
+  const master = await ctx.step("o master do projeto, na conta e no modelo do teste", async () => {
+    const found = await projectMaster(ctx, ctx.projectDir);
+    const tuned = { ...found, accountId: PROFILE_ID, model: MASTER_MODEL };
+    await saveBotApi(ctx, tuned);
+    return tuned;
   });
   await selectBotRow(ctx, master.id, master.name);
   rec.counts.master = { id: master.id, model: master.model, accountId: master.accountId };

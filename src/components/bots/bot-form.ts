@@ -5,18 +5,10 @@ import {
   BOT_MODEL_MAX_LENGTH,
   BOT_MODEL_PATTERN,
   BOT_NAME_MAX_LENGTH,
-  CODEX_DEFAULT_ACCOUNT_ID,
   type BotConfig,
   type BotPermission,
 } from "../../types/bots";
 import { engineAccountValue, parseEngineAccountValue } from "./bot-accounts";
-import {
-  BOT_TEMPLATES,
-  templateInstructions,
-  templateName,
-  uniqueBotName,
-  type BotTemplateId,
-} from "./bot-templates";
 
 /** What the bot editor edits: a BotConfig flattened for the form, with the
  * engine and the account as the one value of the "Motor e conta" select. */
@@ -64,38 +56,6 @@ export function emptyBotForm(
     cwd: parentId === null ? projectPath : "",
     parentId,
     instructions: "",
-  };
-}
-
-/**
- * Fills the form from a ready-made model, keeping what is not the model's
- * business: the master, the project folder, and the Claude profile already chosen
- * (a template says "Claude", not which of the user's accounts).
- */
-export function applyTemplate(
-  form: BotForm,
-  templateId: BotTemplateId,
-  options: { takenNames: string[]; claudeAccountId: string },
-): BotForm {
-  const template = BOT_TEMPLATES.find((item) => item.id === templateId);
-  if (!template) {
-    return form;
-  }
-  const current = parseEngineAccountValue(form.engineAccount);
-  const claudeAccountId =
-    current?.engine === "claude" ? current.accountId : options.claudeAccountId;
-  const name = templateName(templateId);
-  return {
-    ...form,
-    name: name ? uniqueBotName(name, options.takenNames) : form.name,
-    engineAccount:
-      template.engine === "claude"
-        ? engineAccountValue("claude", claudeAccountId)
-        : engineAccountValue("codex", CODEX_DEFAULT_ACCOUNT_ID),
-    model: "",
-    effort: "",
-    permission: template.permission,
-    instructions: templateInstructions(templateId),
   };
 }
 

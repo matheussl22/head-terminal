@@ -132,10 +132,41 @@ describe("BotOrchestrator", () => {
       openPath: async () => undefined,
       revealPath: () => undefined,
       env: {},
+      // The routines run when a test says so; results wake the master fast.
+      scheduler: false,
+      timing: { quickGraceMs: 150, eventDebounceMs: 20 },
     });
     created.onEvent((event) => events.push(event));
     return created;
   }
+
+  async function until(check: () => boolean | Promise<boolean>, what: string): Promise<void> {
+    for (let attempt = 0; attempt < 500; attempt += 1) {
+      if (await check()) return;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    throw new Error(what);
+  }
+
+  async function tasksSettled(): Promise<void> {
+    await until(
+      async () => Object.values((await orchestrator.getState()).tasks).every((task) => task.status !== "running"),
+      "a task never finished",
+    );
+  }
+
+  /** The master's turn woken by a result (the `count`th process), once over. */
+  async function woken(count: number): Promise<AgentProcessRequest> {
+    await until(() => launcher.requests.length >= count, "the master was never woken");
+    await idle(master.id);
+    return launcher.requests[count - 1];
+  }
+
+  /** A Claude turn that only answers. */
+  const answer = (text = "ok"): Script => (_request, control) => {
+    control.line({ type: "result", is_error: false, result: text });
+    control.close(0);
+  };
 
   async function idle(masterId: string): Promise<void> {
     for (let attempt = 0; attempt < 200; attempt += 1) {
@@ -221,10 +252,12 @@ describe("BotOrchestrator", () => {
         control.line({ type: "item.completed", item: { type: "agent_message", text: "Gerei a textura de madeira." } });
         control.close(0);
       },
+      // Woken by the result.
+      answer("A textura do baú está em assets/madeira.png."),
     );
 
     await orchestrator.send(master.id, "Crie a textura do baú");
-    await idle(master.id);
+    const wake = await woken(3);
 
     const [masterRun, childRun] = launcher.requests;
     expect(masterRun.cli).toBe("claude");
@@ -234,6 +267,10 @@ describe("BotOrchestrator", () => {
     expect(masterRun.env?.CLAUDE_CONFIG_DIR).toBe(path.join(home, ".head-terminal", "claude-profiles", "default"));
     expect(masterRun.stdin).toBe("Crie a textura do baú");
     expect(masterRun.cwd).toBe(project);
+    // The turn's hooks: messages and results reach it mid-turn.
+    const masterSettings = JSON.parse(await readFile(argAfter(masterRun.args, "--settings"), "utf8"));
+    expect(Object.keys(masterSettings.hooks)).toEqual(expect.arrayContaining(["PostToolUse", "Stop"]));
+    expect(masterSettings.showThinkingSummaries).toBe(true);
 
     expect(argAfter(masterRun.args, "--effort")).toBe("high");
     expect(childRun.cli).toBe("codex");
@@ -245,13 +282,18 @@ describe("BotOrchestrator", () => {
 
     const copied = path.join(project, "assets", "madeira.png");
     expect(await readFile(copied, "utf8")).toBe("png-bytes");
-    expect(toolResult).toContain("concluída");
-    expect(toolResult).toContain(copied);
+    // delegate_task does not wait: the result comes as a wake-up.
+    expect(toolResult).toContain("entregue a Texturas");
+    expect(wake.stdin).toContain("[Atualização automática");
+    expect(wake.stdin).toContain("concluída");
+    expect(wake.stdin).toContain(copied);
+    expect(argAfter(wake.args, "--resume")).toBe("aaaaaaaa-0000-4000-8000-000000000001");
 
     const state = await orchestrator.getState();
     const conversation = state.conversations[master.id];
     expect(conversation.agentSessionId).toBe("aaaaaaaa-0000-4000-8000-000000000001");
-    expect(conversation.items.map((item) => item.kind)).toEqual(["user", "delegation", "assistant"]);
+    // No user item for the wake-up: only what the master said.
+    expect(conversation.items.map((item) => item.kind)).toEqual(["user", "delegation", "assistant", "assistant"]);
     const task = Object.values(state.tasks)[0];
     expect(task).toMatchObject({ status: "done", botName: "Texturas", result: "Gerei a textura de madeira." });
     expect(task.files).toEqual([{ path: copied, kind: "image" }]);
@@ -268,7 +310,8 @@ describe("BotOrchestrator", () => {
     });
     await orchestrator.send(master.id, "Valeu");
     await idle(master.id);
-    expect(argAfter(launcher.requests[2].args, "--resume")).toBe("aaaaaaaa-0000-4000-8000-000000000001");
+    expect(launcher.requests[3].stdin).toBe("Valeu");
+    expect(argAfter(launcher.requests[3].args, "--resume")).toBe("aaaaaaaa-0000-4000-8000-000000000001");
   });
 
   it("stops a master's turn", async () => {
@@ -285,11 +328,16 @@ describe("BotOrchestrator", () => {
     const other = path.join(root, "outro-projeto");
     await mkdir(other);
     let state = await orchestrator.addProject(project);
+    // Every project comes with its master.
+    expect(state.bots.map((bot) => [bot.name, bot.parentId, bot.cwd, bot.engine])).toEqual([
+      ["Master", null, project, "claude"],
+    ]);
     // Another spelling of the same folder is the same project.
     state = await orchestrator.addProject(`${project}${path.sep}`);
     expect(state.projects.map((item) => item.path)).toEqual([project]);
     state = await orchestrator.addProject(other);
     expect(state.projects.map((item) => item.name)).toEqual(["outro-projeto", "projeto"]);
+    expect(state.bots.filter((bot) => bot.parentId === null).map((bot) => bot.cwd)).toEqual([project, other]);
     await expect(orchestrator.addProject(path.join(root, "nao-existe"))).rejects.toThrow(/Pasta/);
 
     await orchestrator.saveBot(master);
@@ -297,7 +345,7 @@ describe("BotOrchestrator", () => {
     await orchestrator.saveBot({ ...master, id: "44444444-4444-4444-8444-444444444444", name: "Outro", cwd: other });
     state = await orchestrator.removeProject(project);
     expect(state.projects.map((item) => item.path)).toEqual([other]);
-    expect(state.bots.map((bot) => bot.name)).toEqual(["Outro"]);
+    expect(state.bots.map((bot) => bot.name)).toEqual(["Master", "Outro"]);
     // The folder itself is never touched.
     expect((await stat(project)).isDirectory()).toBe(true);
   });
@@ -337,9 +385,10 @@ describe("BotOrchestrator", () => {
         control.line({ type: "item.completed", item: { type: "agent_message", text: "Gerei." } });
         control.close(0);
       },
+      answer(),
     );
     await orchestrator.send(master.id, "ícone");
-    await idle(master.id);
+    await woken(3);
     const [task] = Object.values((await orchestrator.getState()).tasks);
     expect(task.files).toHaveLength(1);
     expect(task.files[0].path.startsWith(path.join(userData, "bots", "outputs", task.id))).toBe(true);
@@ -357,7 +406,7 @@ describe("BotOrchestrator", () => {
           name: "delegate_task",
           arguments: { bot: "Texturas", task: "x" },
         });
-        expect(call.result.content[0].text).toContain("sem login");
+        expect(call.result.content[0].text).toContain("entregue");
         control.line({ type: "assistant", message: { content: [{ type: "text", text: expired }] } });
         control.line({ type: "result", is_error: true, result: expired });
         control.close(1);
@@ -369,6 +418,10 @@ describe("BotOrchestrator", () => {
     );
     await orchestrator.send(master.id, "oi");
     await idle(master.id);
+    await tasksSettled();
+    // Its own login failed: the child's result does not wake it to fail again.
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(launcher.requests).toHaveLength(2);
     const state = await orchestrator.getState();
     const items = state.conversations[master.id].items;
     // The failure is shown once, as the error, not also as Claude's message.
@@ -378,6 +431,14 @@ describe("BotOrchestrator", () => {
       status: "error",
       authRequired: { engine: "codex", accountId: "default" },
     });
+
+    // Logged in again, the next message carries the result that waited.
+    launcher.queue(answer());
+    await orchestrator.send(master.id, "e agora?");
+    await idle(master.id);
+    expect(launcher.requests[2].stdin).toContain("e agora?");
+    expect(launcher.requests[2].stdin).toContain("[Atualização automática");
+    expect(launcher.requests[2].stdin).toContain("sem login");
   });
 
   it("talks to a child directly, on its own engine, and shows what it generated", async () => {
@@ -478,41 +539,39 @@ describe("BotOrchestrator", () => {
     ]);
   });
 
-  it("hands a message sent mid-turn to the master at its next step, and shows the task live in the child's chat", async () => {
+  it("hands a message sent mid-turn to the master at its next step, and wakes it when the task ends", async () => {
     await orchestrator.saveBot(master);
     await orchestrator.saveBot(texturas);
     let releaseChild: () => void = () => undefined;
     const childMayEnd = new Promise<void>((resolve) => {
       releaseChild = resolve;
     });
-    let waiting: () => void = () => undefined;
-    const masterWaits = new Promise<void>((resolve) => {
-      waiting = resolve;
+    let delegated: () => void = () => undefined;
+    const masterDelegated = new Promise<void>((resolve) => {
+      delegated = resolve;
     });
-    let waitAnswer = "";
+    let messageSent: () => void = () => undefined;
+    const sent = new Promise<void>((resolve) => {
+      messageSent = resolve;
+    });
+    let delegateAnswer = "";
     let afterStep: any = null;
     let atStop: any = null;
-    let owedAnswer = "";
     launcher.queue(
       async (request, control) => {
         const config = argAfter(request.args, "--mcp-config");
         const settings = argAfter(request.args, "--settings");
-        await rpc(config, "tools/call", {
+        const call = await rpc(config, "tools/call", {
           name: "delegate_task",
-          arguments: { bot: "Texturas", task: "Textura de pedra", wait: false },
+          arguments: { bot: "Texturas", task: "Textura de pedra" },
         });
-        waiting();
-        const wait = await rpc(config, "tools/call", { name: "wait_for_tasks", arguments: { timeout_seconds: 60 } });
-        waitAnswer = wait.result.content[0].text;
+        delegateAnswer = call.result.content[0].text;
+        delegated();
+        await sent;
         afterStep = await hook(settings, "PostToolUse");
-        atStop = await hook(settings, "Stop");
-        // Back to waiting without a word to the user: held to answer first.
-        const owed = await rpc(config, "tools/call", { name: "wait_for_tasks", arguments: {} });
-        owedAnswer = owed.result.content[0].text;
         control.line({ type: "assistant", message: { content: [{ type: "text", text: "Anotado: tons de cinza." }] } });
-        releaseChild();
-        await rpc(config, "tools/call", { name: "wait_for_tasks", arguments: {} });
-        control.line({ type: "result", is_error: false, result: "ok" });
+        atStop = await hook(settings, "Stop");
+        control.line({ type: "result", is_error: false, result: "Anotado: tons de cinza." });
         control.close(0);
       },
       async (_request, control) => {
@@ -522,36 +581,203 @@ describe("BotOrchestrator", () => {
         control.line({ type: "item.completed", item: { type: "agent_message", text: "Textura pronta." } });
         control.close(0);
       },
+      answer("A textura de pedra ficou pronta, em tons de cinza."),
     );
 
     await orchestrator.send(master.id, "faça a textura");
-    await masterWaits;
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    // Busy: queued, not refused.
+    await masterDelegated;
+    // Busy: taken at once — not refused, not left for a later turn.
     await orchestrator.send(master.id, "e use tons de cinza");
     let items = (await orchestrator.getState()).conversations[master.id].items;
-    expect(items.at(-1)).toMatchObject({ kind: "user", text: "e use tons de cinza" });
+    expect(items.at(-1)).toMatchObject({ kind: "user", text: "e use tons de cinza", pending: true });
+    messageSent();
     await idle(master.id);
 
-    // The wait ended at once, and the next step carried the message.
-    expect(waitAnswer).toContain("chegou mensagem nova");
+    // delegate_task came back at once; the next step carried the message.
+    expect(delegateAnswer).toContain("entregue a Texturas");
     expect(afterStep.hookSpecificOutput.additionalContext).toContain("e use tons de cinza");
     expect(atStop).toEqual({});
-    expect(owedAnswer).toContain("Antes de esperar");
-    expect(owedAnswer).toContain('"e use tons de cinza"');
-    expect(owedAnswer).toContain("Texturas — ainda trabalhando");
-    const state = await orchestrator.getState();
-    items = state.conversations[master.id].items;
+    items = (await orchestrator.getState()).conversations[master.id].items;
     expect(items.find((item) => item.kind === "user" && item.text === "e use tons de cinza")).toMatchObject({ pending: false });
-    // Delivered mid-turn: no extra turn was started for it.
+    // Read at a step: no quick line was needed.
+    await new Promise((resolve) => setTimeout(resolve, 200));
     expect(launcher.requests.filter((request) => request.cli === "claude")).toHaveLength(1);
 
-    // The child's chat shows the task and its work, live.
-    const child = state.conversations[texturas.id].items;
+    // The task goes on after the master's turn, live in the child's chat.
+    let state = await orchestrator.getState();
     const [task] = Object.values(state.tasks);
+    expect(task.status).toBe("running");
+    releaseChild();
+    const wake = await woken(3);
+    expect(wake.stdin).toContain("[Atualização automática");
+    expect(wake.stdin).toContain("Textura pronta.");
+
+    state = await orchestrator.getState();
+    const child = state.conversations[texturas.id].items;
     expect(child[0]).toMatchObject({ kind: "delegation", taskId: task.id });
     expect(child.slice(1).map((item) => item.kind)).toEqual(["step", "assistant", "assistant"]);
     expect(child.slice(1).every((item) => "taskId" in item && item.taskId === task.id)).toBe(true);
+    expect(state.conversations[master.id].items.at(-1)).toMatchObject({
+      kind: "assistant",
+      text: "A textura de pedra ficou pronta, em tons de cinza.",
+    });
+  });
+
+  it("answers on a quick line what is sent while the master is busy, and tells the main line", async () => {
+    await orchestrator.saveBot(master);
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let started: () => void = () => undefined;
+    const running = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    let afterStep: any = null;
+    let quickTool = "";
+    launcher.queue(
+      async (request, control) => {
+        started();
+        await gate;
+        afterStep = await hook(argAfter(request.args, "--settings"), "PostToolUse");
+        control.line({ type: "result", is_error: false, result: "Terminei a análise." });
+        control.close(0);
+      },
+      async (request, control) => {
+        // A fresh run: light, no editing, the chat as a digest.
+        expect(request.args).not.toContain("--resume");
+        expect(argAfter(request.args, "--effort")).toBe("low");
+        expect(argAfter(request.args, "--disallowedTools")).toContain("Edit");
+        expect(argAfter(request.args, "--append-system-prompt")).toContain("faça uma análise longa");
+        const call = await rpc(argAfter(request.args, "--mcp-config"), "tools/call", {
+          name: "create_bot",
+          arguments: { name: "Revisor", engine: "claude", instructions: "Revisa PRs." },
+        });
+        quickTool = call.result.content[0].text;
+        control.line({ type: "assistant", message: { content: [{ type: "text", text: "Criei o Revisor; a análise segue." }] } });
+        control.line({ type: "result", is_error: false, result: "Criei o Revisor; a análise segue." });
+        control.close(0);
+      },
+    );
+    await orchestrator.send(master.id, "faça uma análise longa");
+    await running;
+    await orchestrator.send(master.id, "e crie um bot revisor");
+    // The main line takes no step: a quick line answers.
+    await until(() => launcher.requests.length === 2, "no quick line");
+    expect(launcher.requests[1].stdin).toBe("e crie um bot revisor");
+    expect((await orchestrator.getState()).conversations[master.id].quickReplies).toBe(1);
+    await until(
+      async () => !(await orchestrator.getState()).conversations[master.id].quickReplies,
+      "the quick line never ended",
+    );
+
+    let state = await orchestrator.getState();
+    expect(quickTool).toContain("Bot Revisor criado");
+    expect(state.bots.map((bot) => bot.name)).toContain("Revisor");
+    let items = state.conversations[master.id].items;
+    expect(items.find((item) => item.kind === "user" && item.text === "e crie um bot revisor")).toMatchObject({ pending: false });
+    expect(items.find((item) => item.kind === "assistant")).toMatchObject({
+      text: "Criei o Revisor; a análise segue.",
+      lane: "quick",
+    });
+    expect(state.conversations[master.id].running).toBe(true);
+
+    // The main line learns what was said and done, at its next step.
+    release();
+    await idle(master.id);
+    const context = afterStep.hookSpecificOutput.additionalContext;
+    expect(context).toContain("e crie um bot revisor");
+    expect(context).toContain("Criei o Revisor; a análise segue.");
+    expect(context).toContain("Bot Revisor criado");
+    expect(launcher.requests).toHaveLength(2);
+    state = await orchestrator.getState();
+    items = state.conversations[master.id].items;
+    expect(items.at(-1)).toMatchObject({ kind: "assistant", text: "Terminei a análise." });
+  });
+
+  it("runs work on a helper and steers it mid-way with message_task", async () => {
+    await orchestrator.saveBot(master);
+    let taskId = "";
+    let steerAnswer = "";
+    let atStep: any = null;
+    let steered: () => void = () => undefined;
+    const wasSteered = new Promise<void>((resolve) => {
+      steered = resolve;
+    });
+    launcher.queue(
+      async (request, control) => {
+        const config = argAfter(request.args, "--mcp-config");
+        // No bot in the team for it: a helper on the master's own account.
+        const call = await rpc(config, "tools/call", {
+          name: "delegate_task",
+          arguments: { task: "Rode os testes e corrija o que falhar" },
+        });
+        taskId = /Tarefa (\S+) entregue/u.exec(call.result.content[0].text)?.[1] ?? "";
+        const steer = await rpc(config, "tools/call", {
+          name: "message_task",
+          arguments: { task_id: taskId, message: "Só a pasta src" },
+        });
+        steerAnswer = steer.result.content[0].text;
+        steered();
+        control.line({ type: "result", is_error: false, result: "Deixei um ajudante nisso." });
+        control.close(0);
+      },
+      async (request, control) => {
+        expect(request.cli).toBe("claude");
+        expect(request.env?.CLAUDE_CONFIG_DIR).toBe(path.join(home, ".head-terminal", "claude-profiles", "default"));
+        expect(request.cwd).toBe(project);
+        await wasSteered;
+        atStep = await hook(argAfter(request.args, "--settings"), "PostToolUse");
+        control.line({ type: "assistant", message: { content: [{ type: "text", text: "Testes de src passando." }] } });
+        control.line({ type: "result", is_error: false, result: "Testes de src passando." });
+        control.close(0);
+      },
+      answer("Os testes de src passam."),
+    );
+    await orchestrator.send(master.id, "rode os testes");
+    const wake = await woken(3);
+
+    expect(steerAnswer).toContain("Recado entregue");
+    expect(atStep.hookSpecificOutput.additionalContext).toContain("Só a pasta src");
+    const state = await orchestrator.getState();
+    expect(state.tasks[taskId]).toMatchObject({
+      helper: true,
+      botId: master.id,
+      botName: "Ajudante",
+      status: "done",
+      result: "Testes de src passando.",
+    });
+    expect(wake.stdin).toContain("Testes de src passando.");
+    // The helper's card is in the master's chat, once.
+    expect(state.conversations[master.id].items.filter((item) => item.kind === "delegation")).toHaveLength(1);
+  });
+
+  it("stops the tasks it started with it, and is not woken by them", async () => {
+    await orchestrator.saveBot(master);
+    await orchestrator.saveBot(texturas);
+    let delegated: () => void = () => undefined;
+    const done = new Promise<void>((resolve) => {
+      delegated = resolve;
+    });
+    launcher.queue(
+      async (request) => {
+        await rpc(argAfter(request.args, "--mcp-config"), "tools/call", {
+          name: "delegate_task",
+          arguments: { bot: "Texturas", task: "x" },
+        });
+        delegated();
+      },
+      () => undefined,
+    );
+    await orchestrator.send(master.id, "um");
+    await done;
+    await until(() => launcher.requests.length === 2, "the child never started");
+    await orchestrator.stop(master.id);
+    await idle(master.id);
+    await tasksSettled();
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(launcher.requests).toHaveLength(2);
+    expect(Object.values((await orchestrator.getState()).tasks)[0].status).toBe("cancelled");
   });
 
   it("keeps a master's turn going when the user wrote just as it was ending", async () => {
@@ -627,6 +853,10 @@ describe("BotOrchestrator", () => {
       async (request, control) => {
         expect(request.args).toContain("--include-partial-messages");
         const config = argAfter(request.args, "--mcp-config");
+        const stream = (event: unknown) => control.line({ type: "stream_event", event });
+        stream({ type: "content_block_start", content_block: { type: "tool_use", id: "d1", name: "mcp__head-bots__delegate_task" } });
+        stream({ type: "content_block_delta", delta: { type: "input_json_delta", partial_json: '{"bot":"Modelagem","task":"um cubo"}' } });
+        stream({ type: "content_block_stop" });
         const delegated = rpc(config, "tools/call", { name: "delegate_task", arguments: { bot: "Modelagem", task: "um cubo" } });
         await new Promise((resolve) => setTimeout(resolve, 60));
         seenWhileWaiting = events.filter((event) => event.type === "activity");
@@ -642,16 +872,17 @@ describe("BotOrchestrator", () => {
         control.line({ type: "assistant", message: { content: [{ type: "text", text: "Feito." }] } });
         control.close(0);
       },
+      answer(),
     );
     events.length = 0;
     await orchestrator.send(master.id, "faça um cubo");
-    await idle(master.id);
+    await woken(3);
 
     const [task] = Object.values((await orchestrator.getState()).tasks);
     const texts = (filter: (event: Extract<BotsEvent, { type: "activity" }>) => boolean) =>
       (seenWhileWaiting as Array<Extract<BotsEvent, { type: "activity" }>>).filter(filter).map((event) => event.activity?.text);
     expect(texts((event) => event.taskId === task.id)).toContain("pensando… 300 tokens");
-    expect(texts((event) => event.botId === master.id)).toContain("acompanhando Modelagem");
+    expect(texts((event) => event.botId === master.id)).toContain("delegando");
     // Over: no stale activity is left on screen.
     const ends = events.filter((event): event is Extract<BotsEvent, { type: "activity" }> => event.type === "activity");
     expect(ends.filter((event) => event.taskId === task.id).at(-1)?.activity).toBeNull();
@@ -735,7 +966,9 @@ describe("BotOrchestrator", () => {
       async (request, control) => {
         // Thinking summaries are on for every Claude run.
         const settings = JSON.parse(await readFile(argAfter(request.args, "--settings"), "utf8"));
-        expect(settings).toEqual({ showThinkingSummaries: true });
+        expect(settings.showThinkingSummaries).toBe(true);
+        // Its hooks: the master's notes reach it mid-task.
+        expect(Object.keys(settings.hooks)).toEqual(expect.arrayContaining(["PostToolUse", "Stop"]));
         control.line(stream({ type: "content_block_start", content_block: { type: "thinking" } }));
         // A real stretch of thinking lasts seconds: past the stream window.
         await new Promise((resolve) => setTimeout(resolve, 300));
@@ -751,10 +984,11 @@ describe("BotOrchestrator", () => {
         control.line({ type: "assistant", message: { content: [{ type: "text", text: "Feito." }] } });
         control.close(0);
       },
+      answer(),
     );
     events.length = 0;
     await orchestrator.send(master.id, "faça um cubo");
-    await idle(master.id);
+    await woken(3);
 
     const state = await orchestrator.getState();
     const [task] = Object.values(state.tasks);
@@ -814,18 +1048,149 @@ describe("BotOrchestrator", () => {
     await expect(orchestrator.send(master.id, "oi")).rejects.toThrow(/faça login/);
   });
 
-  it("deletes a master with its children and keeps the team across restarts", async () => {
+  it("keeps a project's only master, deletes another with its children, and keeps the team across restarts", async () => {
     await orchestrator.saveBot(master);
     await orchestrator.saveBot(texturas);
+    await expect(orchestrator.deleteBot(master.id)).rejects.toThrow(/não pode ser excluído/u);
+    const second: BotConfig = { ...master, id: "55555555-5555-4555-8555-555555555555", name: "Segundo" };
+    await orchestrator.saveBot(second);
+    await orchestrator.saveBot({ ...texturas, id: "66666666-6666-4666-8666-666666666666", name: "Sons", parentId: second.id });
     await orchestrator.dispose();
 
     orchestrator = create();
-    expect((await orchestrator.getState()).bots.map((bot) => bot.name)).toEqual(["Diretor", "Texturas"]);
+    expect((await orchestrator.getState()).bots.map((bot) => bot.name).sort()).toEqual(["Diretor", "Segundo", "Sons", "Texturas"]);
     const state = await orchestrator.deleteBot(master.id);
-    expect(state.bots).toEqual([]);
+    expect(state.bots.map((bot) => bot.name)).toEqual(["Segundo", "Sons"]);
     expect(events.some((event) => event.type === "state")).toBe(true);
     await orchestrator.dispose();
-    expect(JSON.parse(await readFile(path.join(userData, "bots", "bots.v1.json"), "utf8")).bots).toEqual([]);
+    const saved = JSON.parse(await readFile(path.join(userData, "bots", "bots.v1.json"), "utf8"));
+    expect(saved.bots.map((bot: BotConfig) => bot.name)).toEqual(["Segundo", "Sons"]);
+  });
+
+  it("runs a routine quietly until it finds something, then tells the user and wakes the master", async () => {
+    await orchestrator.saveBot(master);
+    await orchestrator.saveBot(texturas);
+    const routine = {
+      id: "77777777-7777-4777-8777-777777777777",
+      botId: texturas.id,
+      title: "PRs",
+      prompt: "Veja os PRs abertos e avise dos que estão com CI falhando.",
+      cadence: { kind: "interval", minutes: 30 },
+      report: "changes",
+      enabled: true,
+      createdAt: 1,
+      nextRunAt: null,
+    };
+    // A new interval routine is due at once.
+    let state = await orchestrator.saveSchedule(routine);
+    expect(state.schedules).toHaveLength(1);
+    expect(state.schedules[0].nextRunAt).toBeLessThanOrEqual(Date.now());
+
+    launcher.queue((request, control) => {
+      expect(request.cli).toBe("codex");
+      expect(request.stdin).toContain("Veja os PRs abertos");
+      expect(request.stdin).toContain("NADA_NOVO");
+      control.line({ type: "item.completed", item: { type: "agent_message", text: "NADA_NOVO" } });
+      control.close(0);
+    });
+    await orchestrator.runDueSchedules();
+    await until(async () => (await orchestrator.getState()).schedules[0].lastRun?.status === "quiet", "no quiet run");
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    state = await orchestrator.getState();
+    // Nothing new: no task left, nothing in any chat, nobody woken.
+    expect(Object.keys(state.tasks)).toEqual([]);
+    expect(state.conversations[texturas.id]?.items ?? []).toEqual([]);
+    expect(state.conversations[master.id]?.items ?? []).toEqual([]);
+    expect(events.some((event) => event.type === "alert")).toBe(false);
+    expect(launcher.requests).toHaveLength(1);
+    expect(state.schedules[0].nextRunAt).toBeGreaterThan(Date.now() + 25 * 60_000);
+    // Not due again yet.
+    await orchestrator.runDueSchedules();
+    expect(launcher.requests).toHaveLength(1);
+
+    launcher.queue(
+      (_request, control) => {
+        control.line({ type: "item.completed", item: { type: "agent_message", text: "PR #12 com CI falhando: https://x/12" } });
+        control.close(0);
+      },
+      answer("O PR #12 está com CI falhando."),
+    );
+    await orchestrator.runScheduleNow(routine.id);
+    const wake = await woken(3);
+    state = await orchestrator.getState();
+    expect(state.schedules[0].lastRun).toMatchObject({ status: "alert", summary: "PR #12 com CI falhando: https://x/12" });
+    expect(events.find((event) => event.type === "alert")).toMatchObject({
+      botId: texturas.id,
+      scheduleId: routine.id,
+      title: "PRs",
+      text: "PR #12 com CI falhando: https://x/12",
+    });
+    // The run shows in the bot's chat with its work; the master is told.
+    const child = state.conversations[texturas.id].items;
+    expect(child.map((item) => item.kind)).toEqual(["delegation", "assistant"]);
+    const [task] = Object.values(state.tasks);
+    expect(task).toMatchObject({ scheduleId: routine.id, status: "done" });
+    expect(wake.stdin).toContain('A rotina "PRs" de Texturas');
+    expect(wake.stdin).toContain("PR #12 com CI falhando");
+
+    // Kept across restarts.
+    await orchestrator.dispose();
+    orchestrator = create();
+    state = await orchestrator.getState();
+    expect(state.schedules[0]).toMatchObject({ id: routine.id, title: "PRs", lastRun: { status: "alert" } });
+    state = await orchestrator.deleteSchedule(routine.id);
+    expect(state.schedules).toEqual([]);
+  });
+
+  it("lets the master schedule, adjust and list routines", async () => {
+    await orchestrator.saveBot(master);
+    await orchestrator.saveBot(texturas);
+    const answers: string[] = [];
+    launcher.queue(async (request, control) => {
+      const config = argAfter(request.args, "--mcp-config");
+      const call = async (name: string, args: Record<string, unknown>) => {
+        const reply = await rpc(config, "tools/call", { name, arguments: args });
+        answers.push(`${reply.result.isError ? "ERRO " : ""}${reply.result.content[0].text}`);
+      };
+      await call("create_schedule", {
+        bot: "Texturas",
+        title: "Resumo",
+        prompt: "Resuma o que mudou hoje.",
+        at_time: "18:00",
+        days: [1, 2, 3, 4, 5],
+        report: "always",
+      });
+      await call("create_schedule", { title: "Velho", prompt: "x", once_at: "2020-01-01T10:00" });
+      await call("create_schedule", { title: "Rápido demais", prompt: "x", every_minutes: 1 });
+      await call("update_schedule", { schedule: "resumo", enabled: false });
+      await call("list_bots", {});
+      control.line({ type: "result", is_error: false, result: "ok" });
+      control.close(0);
+    });
+    await orchestrator.send(master.id, "todo dia útil às 18h, um resumo");
+    await idle(master.id);
+
+    expect(answers[0]).toContain("Resumo");
+    expect(answers[1]).toMatch(/^ERRO /u);
+    expect(answers[2]).toMatch(/^ERRO .*5/u);
+    expect(answers[3]).toContain("Resumo");
+    expect(answers[4]).toContain("Rotinas:");
+    const state = await orchestrator.getState();
+    expect(state.schedules).toHaveLength(1);
+    expect(state.schedules[0]).toMatchObject({
+      botId: texturas.id,
+      title: "Resumo",
+      cadence: { kind: "daily", time: "18:00", days: [1, 2, 3, 4, 5] },
+      report: "always",
+      enabled: false,
+      createdBy: "master",
+      nextRunAt: null,
+    });
+    const notices = state.conversations[master.id].items.filter((item) => item.kind === "notice");
+    expect(notices.map((item) => ("text" in item ? item.text : ""))).toEqual([
+      "Diretor agendou a rotina “Resumo” para Texturas.",
+      "Diretor ajustou a rotina “Resumo”.",
+    ]);
   });
 
   it("guards the MCP endpoint with its token", async () => {

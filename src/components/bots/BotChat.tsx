@@ -19,6 +19,7 @@ import {
   isMasterBot,
   modelCatalogKey,
   projectOfBot,
+  selectBotSchedules,
   selectChildren,
   useBotsStore,
 } from "../../core/bots-store";
@@ -42,6 +43,8 @@ import {
   IconGallery,
   IconMic,
   IconNewConversation,
+  IconQuick,
+  IconRoutine,
   IconSend,
   IconSettings,
   IconStop,
@@ -361,7 +364,17 @@ const ChatRowView = memo(function ChatRowView({
       );
     case "assistant":
       return (
-        <div {...attributes} className="bot-msg bot-msg--assistant">
+        <div
+          {...attributes}
+          className={`bot-msg bot-msg--assistant${item.lane === "quick" ? " bot-msg--quick" : ""}`}
+          data-lane={item.lane}
+        >
+          {item.lane === "quick" && (
+            <span className="bot-msg__lane" title={msg.bots.chat.quickHint}>
+              <IconQuick size={10} />
+              {msg.bots.chat.quickTag}
+            </span>
+          )}
           <Markdown text={item.text} />
         </div>
       );
@@ -443,7 +456,12 @@ function TaskBlock({
     <div className={`bot-task-block${task ? ` bot-task-block--${task.status}` : ""}`}>
       <div {...itemAttributes(block.delegation)} className="bot-task-block__head">
         {task ? (
-          <BotTaskCard task={task} variant="header" masterName={masterName} shownInLog={shown} />
+          <BotTaskCard
+            task={task}
+            variant="header"
+            masterName={masterName}
+            shownInLog={shown}
+          />
         ) : (
           <div className="bot-notice">{msg.bots.chat.taskMissing}</div>
         )}
@@ -487,17 +505,37 @@ function MasterEmpty({
   profiles,
   accounts,
   catalogs,
+  onPick,
 }: {
   master: BotConfig;
   team: BotConfig[];
   profiles: ClaudeProfileRef[];
   accounts: BotAccountsInfo | null;
   catalogs: Record<string, BotModelCatalog>;
+  /** An example goes to the composer, to send as is or change first. */
+  onPick: (text: string) => void;
 }) {
   return (
     <div className="bot-chat__empty">
       <h3 className="bot-chat__empty-title">{msg.bots.chat.emptyTitle(master.name)}</h3>
       <p className="bot-chat__empty-body">{msg.bots.chat.emptyBody}</p>
+      <div className="bot-chat__try">
+        <span className="bots-section-label">{msg.bots.chat.tryTitle}</span>
+        <ul className="bot-chat__try-list">
+          {msg.bots.chat.suggestions.map((text) => (
+            <li key={text}>
+              <button
+                type="button"
+                className="bot-chat__try-item"
+                data-testid="chat-suggestion"
+                onClick={() => onPick(text)}
+              >
+                {text}
+              </button>
+            </li>
+          ))}
+        </ul>
+      </div>
       <div className="bot-chat__team">
         <span className="bots-section-label">{msg.bots.chat.team}</span>
         {team.length === 0 ? (
@@ -650,6 +688,10 @@ export function BotChat({
   const conversation = state.conversations[bot.id];
   const items = useMemo(() => conversation?.items ?? [], [conversation]);
   const running = Boolean(conversation?.running);
+  // Quick answers being written while the main line works (masters).
+  const quickReplies = conversation?.quickReplies ?? 0;
+  const busy = running || quickReplies > 0;
+  const routines = selectBotSchedules(state, bot.id);
   // A child's tasks read as blocks under their header; a master's as cards.
   const blocks = useMemo(() => buildChatBlocks(items, !isMasterBot(bot)), [bot, items]);
   const team = useMemo(
@@ -747,6 +789,17 @@ export function BotChat({
     }
   };
 
+  const pick = (text: string) => {
+    setComposerDraft(bot.id, text);
+    requestAnimationFrame(() => {
+      const element = composerRef.current;
+      if (element) {
+        element.focus();
+        element.setSelectionRange(text.length, text.length);
+      }
+    });
+  };
+
   const stop = async () => {
     setHeaderError(null);
     try {
@@ -812,6 +865,23 @@ export function BotChat({
             </span>
           )}
           <BotUsageChip bot={bot} profiles={profiles} busy={running} />
+          {routines.length > 0 && (
+            <button
+              type="button"
+              className="bots-routines-chip"
+              data-testid="chat-routines"
+              title={msg.bots.chat.routinesChipHint}
+              onClick={() => {
+                if (!panelOpen) onTogglePanel();
+                requestAnimationFrame(() =>
+                  document.getElementById(`bot-schedules-${bot.id}`)?.scrollIntoView({ block: "start", behavior: "smooth" }),
+                );
+              }}
+            >
+              <IconRoutine size={11} />
+              <span>{msg.bots.chat.routinesChip(routines.length)}</span>
+            </button>
+          )}
           {folder && (
             <span className="bot-chat__folder" title={folder}>
               <IconFolder size={11} />
@@ -820,7 +890,7 @@ export function BotChat({
           )}
         </div>
         <div className="bot-chat__actions">
-          {running && (
+          {busy && (
             <button
               type="button"
               className="bots-button bots-button--danger"
@@ -837,7 +907,7 @@ export function BotChat({
             className="bots-button bots-button--ghost"
             data-testid="chat-new"
             title={msg.bots.chat.newConversationHint}
-            disabled={running || items.length === 0}
+            disabled={busy || items.length === 0}
             onClick={() => void newConversation()}
           >
             <IconNewConversation size={13} />
@@ -861,7 +931,7 @@ export function BotChat({
 
       <div ref={scrollRef} className="bot-chat__scroll" onScroll={onScroll}>
         <div ref={contentRef} className="bot-chat__items">
-          {items.length === 0 && !running ? (
+          {items.length === 0 && !busy ? (
             master ? (
               <MasterEmpty
                 master={bot}
@@ -869,6 +939,7 @@ export function BotChat({
                 profiles={profiles}
                 accounts={accounts}
                 catalogs={catalogs}
+                onPick={pick}
               />
             ) : (
               <div className="bot-chat__empty">
@@ -890,6 +961,17 @@ export function BotChat({
               ),
             )
           )}
+          {quickReplies > 0 && (
+            <div className="bot-typing" data-testid="chat-quick-typing" aria-live="polite">
+              <IconQuick size={11} />
+              <span>{msg.bots.chat.quickTyping(bot.name)}</span>
+              <span className="bot-typing__dots" aria-hidden>
+                <i />
+                <i />
+                <i />
+              </span>
+            </div>
+          )}
         </div>
       </div>
 
@@ -903,7 +985,7 @@ export function BotChat({
       )}
 
       <form
-        className={`bot-composer${running ? " bot-composer--busy" : ""}`}
+        className={`bot-composer${busy ? " bot-composer--busy" : ""}`}
         onSubmit={(event) => {
           event.preventDefault();
           void submit();
@@ -917,7 +999,7 @@ export function BotChat({
           value={draft}
           maxLength={BOT_MESSAGE_MAX_LENGTH}
           placeholder={
-            running
+            busy
               ? msg.bots.chat.placeholderRunning(bot.name, master)
               : msg.bots.chat.placeholder(bot.name)
           }

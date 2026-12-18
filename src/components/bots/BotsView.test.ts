@@ -19,6 +19,7 @@ import {
   CLAUDE_EFFORTS,
   type BotConfig,
   type BotModelCatalog,
+  type BotSchedule,
   type BotsEvent,
   type BotsState,
 } from "../../types/bots";
@@ -67,7 +68,7 @@ const CLAUDE_CATALOG: BotModelCatalog = {
 const GAME = "C:\\games\\chest";
 const SITE = "C:\\work\\site";
 
-const EMPTY: BotsState = { projects: [], bots: [], conversations: {}, tasks: {} };
+const EMPTY: BotsState = { projects: [], bots: [], conversations: {}, tasks: {}, schedules: [] };
 
 const OPENED: BotsState = {
   ...EMPTY,
@@ -75,6 +76,7 @@ const OPENED: BotsState = {
 };
 
 const TEAM: BotsState = {
+  schedules: [],
   projects: [
     { path: GAME, name: "chest", addedAt: 2 },
     { path: SITE, name: "site", addedAt: 1 },
@@ -178,6 +180,9 @@ describe("BotsView", () => {
       stop: vi.fn(async () => undefined),
       newConversation: vi.fn(),
       cancelTask: vi.fn(async () => undefined),
+      saveSchedule: vi.fn(async () => TEAM),
+      deleteSchedule: vi.fn(async () => TEAM),
+      runScheduleNow: vi.fn(async () => TEAM),
       getAccounts: vi.fn(async () => ({ codex: { available: false, email: null, plan: null } })),
       setClaudeProfiles: vi.fn(async () => undefined),
       listModels: vi.fn(async (engine: string) =>
@@ -290,35 +295,29 @@ describe("BotsView", () => {
     expect(selectDirectory).toHaveBeenCalled();
     expect(api.addProject).toHaveBeenCalledWith(GAME);
     expect(api.saveBot).not.toHaveBeenCalled();
-    expect(host.textContent).toContain("Crie o master deste projeto");
+    // Main makes the project's master; until its state arrives, a word.
+    expect(host.textContent).toContain("Preparando o master…");
+    expect(findButton("Novo master")).toBeUndefined();
     expect(host.querySelector(".bots-project-picker__name")?.textContent).toBe("chest");
   });
 
-  it("creates the project's master in its folder, shows main's refusal and retries with the same id", async () => {
+  it("gives every project its master, which cannot be deleted while it is the only one", async () => {
     await render(OPENED);
-    await click(button("Novo master"));
-    expect(host.querySelector(".bot-editor__title")?.textContent).toBe("Novo master");
-    // The folder is the project's: shown, not picked.
-    expect(host.querySelector(".bot-editor .bots-readonly")?.textContent).toBe(GAME);
-    expect(findButton("Escolher…")).toBeUndefined();
+    expect(host.textContent).toContain("Preparando o master…");
+    expect(host.querySelector('[data-testid="new-master"]')).toBeNull();
 
-    await click(button("Diretor"));
-    api.saveBot.mockRejectedValueOnce(
-      new Error("Error invoking remote method 'bots:save-bot': Error: Nome em uso."),
-    );
-    await click(button("Criar master"));
-    expect(host.querySelector(".bot-editor [role=alert]")?.textContent).toBe("Nome em uso.");
-
-    await click(button("Criar master"));
-    const [first, retry] = api.saveBot.mock.calls.map(([bot]) => bot as BotConfig);
-    expect(first).toMatchObject({
-      name: "Diretor",
-      parentId: null,
-      engine: "claude",
-      accountId: "default",
-      cwd: GAME,
+    await act(async () => {
+      emit({ type: "state", state: TEAM });
     });
-    expect(retry.id).toBe(first.id);
+    await click(testid("bot-panel-toggle"));
+    expect(panel()?.querySelector(".bot-editor__title")?.textContent).toBe("Diretor");
+    // The folder is the project's: shown, not picked.
+    expect(panel()?.querySelector(".bot-editor .bots-readonly")?.textContent).toBe(GAME);
+    expect(panel()?.querySelector('[data-testid="editor-delete"]')).toBeNull();
+
+    // A child can go.
+    await openChild("Texturas");
+    expect(panel()?.querySelector('[data-testid="editor-delete"]')).not.toBeNull();
   });
 
   it("shows only the project's team, its chat and running task, and badges the switch", async () => {
@@ -481,11 +480,12 @@ describe("BotsView", () => {
     expect(useBotsStore.getState().drafts.c1).toBe("");
   });
 
-  it("queues what is sent while the bot works, and shows it waiting", async () => {
+  it("takes what is sent while the master works, and shows it being delivered", async () => {
     await render(TEAM);
     const composer = host.querySelector<HTMLTextAreaElement>('[data-testid="composer-input"]')!;
     expect(composer.disabled).toBe(false);
-    expect(composer.placeholder).toBe("Mande mais instruções — Diretor lê no próximo passo");
+    // A master answers right away, even busy: no queue.
+    expect(composer.placeholder).toBe("Pode mandar — Diretor responde na hora, mesmo trabalhando");
     expect(host.querySelector('[data-testid="bot-chat"]')?.getAttribute("data-running")).toBe("true");
 
     await typeDraft("use madeira escura");
@@ -506,7 +506,7 @@ describe("BotsView", () => {
     );
     const pendingItem = Array.from(host.querySelectorAll('[data-testid="chat-item"][data-kind="user"]')).at(-1)!;
     expect(pendingItem.getAttribute("data-pending")).toBe("true");
-    expect(pendingItem.textContent).toContain("na fila");
+    expect(pendingItem.textContent).toContain("entregando…");
 
     await act(async () =>
       emit({
@@ -519,7 +519,7 @@ describe("BotsView", () => {
     );
     const delivered = Array.from(host.querySelectorAll('[data-testid="chat-item"][data-kind="user"]')).at(-1)!;
     expect(delivered.getAttribute("data-pending")).toBe("false");
-    expect(delivered.textContent).not.toContain("na fila");
+    expect(delivered.textContent).not.toContain("entregando…");
   });
 
   it("shows what a direct turn made, and marks the bot working while its chat runs", async () => {
@@ -797,12 +797,143 @@ describe("BotsView", () => {
     expect(api.saveBot).toHaveBeenLastCalledWith(expect.objectContaining({ name: "Revisor" }));
     expect(panel()).not.toBeNull();
 
-    await click(testid("new-master"));
-    expect(panel()?.querySelector(".bot-editor__title")?.textContent).toBe("Novo master");
+    await click(host.querySelector<HTMLButtonElement>('[data-testid="new-child"][data-master-id="m1"]')!);
+    expect(panel()?.querySelector(".bot-editor__title")?.textContent).toBe("Novo bot");
     await click(testid("bot-panel-close"));
     expect(useBotsStore.getState().draft).toBeNull();
     await click(testid("bot-panel-toggle"));
     expect(panel()?.querySelector(".bot-editor__title")?.textContent).toBe("Diretor");
+  });
+
+  const ROUTINE: BotSchedule = {
+    id: "s1",
+    botId: "c1",
+    title: "Vigiar PRs",
+    prompt: "Liste os PRs abertos e avise dos que estão com CI falhando.",
+    cadence: { kind: "interval", minutes: 30, days: [1, 2, 3, 4, 5], from: "09:00", to: "18:00" },
+    report: "changes",
+    enabled: true,
+    createdAt: 1,
+    createdBy: "master",
+    nextRunAt: Date.now() + 10 * 60_000,
+    lastRun: { at: Date.now() - 60_000, finishedAt: Date.now() - 30_000, status: "quiet", summary: "Nada novo." },
+  };
+
+  async function fill(element: Element | null, value: string) {
+    const field = element as HTMLInputElement | HTMLTextAreaElement;
+    const prototype = field instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(prototype, "value")!.set!.call(field, value);
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  }
+
+  it("schedules a routine for a bot from its panel, in plain words", async () => {
+    await render(TEAM);
+    await openChild("Texturas");
+    await click(testid("bot-panel-toggle"));
+    expect(panel()?.querySelector('[data-testid="bot-schedules"]')?.textContent).toContain("Nenhuma rotina ainda");
+
+    await click(testid("schedule-add"));
+    // Blank: every 30 min, nothing filled in, a first run to show.
+    expect(testid("schedule-preview").textContent).toContain("Não vai rodar");
+    await click(testid("schedule-save"));
+    expect(panel()?.querySelector(".schedule-editor [role=alert]")?.textContent).toBe("Dê um nome à rotina.");
+    expect(api.saveSchedule).not.toHaveBeenCalled();
+
+    await fill(host.querySelector('[data-testid="schedule-title"]'), "Resumo do dia");
+    await fill(host.querySelector('[data-testid="schedule-prompt"]'), "Resuma os commits de hoje.");
+    expect(testid("schedule-preview").textContent).toContain("Primeira execução: hoje");
+    await click(testid("schedule-kind-daily"));
+    await fill(host.querySelector('[data-testid="schedule-time"]'), "18:30");
+    await click(button("Dias úteis"));
+    await click(button("Sempre"));
+    await click(testid("schedule-save"));
+
+    expect(api.saveSchedule).toHaveBeenCalledWith(
+      expect.objectContaining({
+        botId: "c1",
+        title: "Resumo do dia",
+        prompt: "Resuma os commits de hoje.",
+        cadence: { kind: "daily", time: "18:30", days: [1, 2, 3, 4, 5] },
+        report: "always",
+        enabled: true,
+      }),
+    );
+    // Saved: the form closes.
+    expect(host.querySelector('[data-testid="schedule-editor"]')).toBeNull();
+  });
+
+  it("shows a bot's routines — next run, last finding — with pause, run now and delete", async () => {
+    await render({ ...TEAM, schedules: [ROUTINE] });
+    // The tree marks the bot with routines on.
+    const row = Array.from(host.querySelectorAll(".bots-tree__row--child")).find((item) =>
+      item.textContent?.includes("Texturas"),
+    )!;
+    expect(row.querySelector('[data-testid="bot-row-routine"]')).not.toBeNull();
+
+    await openChild("Texturas");
+    // The chat's header chip opens them in the panel.
+    expect(testid("chat-routines").textContent).toBe("1 rotina");
+    await click(testid("chat-routines"));
+    const card = host.querySelector<HTMLElement>('[data-testid="schedule-card"]')!;
+    expect(card.textContent).toContain("Vigiar PRs");
+    expect(card.textContent).toContain("a cada 30 min · dias úteis, 09:00–18:00");
+    expect(card.textContent).toContain("próxima");
+    expect(card.textContent).toContain("nada novo");
+    expect(card.textContent).toContain("criada pelo master");
+
+    const withRoutine = { ...TEAM, schedules: [ROUTINE] };
+    api.saveSchedule.mockResolvedValue(withRoutine);
+    api.runScheduleNow.mockResolvedValue(withRoutine);
+    api.deleteSchedule.mockResolvedValue(TEAM);
+    await click(testid("schedule-toggle"));
+    expect(api.saveSchedule).toHaveBeenLastCalledWith(expect.objectContaining({ id: "s1", enabled: false }));
+    await click(testid("schedule-run"));
+    expect(api.runScheduleNow).toHaveBeenCalledWith("s1");
+
+    // Edit: the form comes filled in, the window on.
+    await click(testid("schedule-edit"));
+    expect((host.querySelector('[data-testid="schedule-title"]') as HTMLInputElement).value).toBe("Vigiar PRs");
+    expect(host.querySelector<HTMLInputElement>(".schedule-editor__check input")?.checked).toBe(true);
+    await click(button("Cancelar"));
+
+    await click(host.querySelector<HTMLButtonElement>('[data-testid="schedule-delete"]')!);
+    expect(useConfirmDialogStore.getState().request).toMatchObject({ danger: true, title: "Excluir a rotina “Vigiar PRs”?" });
+    await act(async () => useConfirmDialogStore.getState().settle(true));
+    await settle();
+    expect(api.deleteSchedule).toHaveBeenCalledWith("s1");
+    expect(host.querySelector('[data-testid="schedule-card"]')).toBeNull();
+  });
+
+  it("marks the master's quick answers and shows one being written", async () => {
+    await render({
+      ...TEAM,
+      conversations: {
+        ...TEAM.conversations,
+        m1: {
+          ...TEAM.conversations.m1,
+          quickReplies: 1,
+          items: [
+            ...TEAM.conversations.m1.items,
+            { id: "qa", kind: "assistant", text: "Sim, já estou nisso.", at: 50, lane: "quick" },
+          ],
+        },
+      },
+    });
+    const quick = host.querySelector('[data-testid="chat-item"][data-lane="quick"]')!;
+    expect(quick.textContent).toContain("resposta rápida");
+    expect(quick.textContent).toContain("Sim, já estou nisso.");
+    expect(testid("chat-quick-typing").textContent).toContain("Diretor está respondendo…");
+  });
+
+  it("offers a new master things to try, one click into the composer", async () => {
+    await render({ ...TEAM, conversations: {}, tasks: {} });
+    const suggestions = Array.from(host.querySelectorAll<HTMLButtonElement>('[data-testid="chat-suggestion"]'));
+    expect(suggestions.length).toBeGreaterThan(1);
+    await click(suggestions[1]);
+    expect(useBotsStore.getState().drafts.m1).toBe(suggestions[1].textContent);
+    expect(api.send).not.toHaveBeenCalled();
   });
 
   it("shows a task live in the child's chat: its header, then its work held to it", async () => {

@@ -2,7 +2,8 @@ import { useEffect, type ReactNode } from "react";
 
 import { VIEW_SWITCH_SHORTCUT } from "../../config/toolbar";
 import { useBotsLoginPrompts } from "../../core/bots-login";
-import { countWorkingBots, useBotsStore } from "../../core/bots-store";
+import { countWorkingBots, findBot, setBotsAlertListener, useBotsStore } from "../../core/bots-store";
+import { notifyBotAlert } from "../../core/notifications";
 import { formatShortcut } from "../../core/shortcuts";
 import { useViewModeStore, type ViewMode } from "../../core/view-mode";
 import { msg } from "../../i18n";
@@ -22,6 +23,21 @@ export function ViewSwitch() {
   // with the toolbar, not only once the Bots view is first opened.
   useEffect(() => {
     useBotsStore.getState().init();
+  }, []);
+  // A routine that found something is told like a finished terminal: a
+  // notification, unless the user is looking at the bots.
+  useEffect(() => {
+    setBotsAlertListener((alert) => {
+      const bot = findBot(useBotsStore.getState().state, alert.botId);
+      notifyBotAlert(
+        { botId: alert.botId, botName: bot?.name ?? "", title: alert.title, text: alert.text, error: alert.error },
+        {
+          watching: useViewModeStore.getState().mode === "bots",
+          windowFocused: typeof document !== "undefined" && document.hasFocus(),
+        },
+      );
+    });
+    return () => setBotsAlertListener(null);
   }, []);
   // A bot that lost its login opens a terminal on that account, from
   // either view.

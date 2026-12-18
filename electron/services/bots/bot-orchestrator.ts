@@ -3,8 +3,13 @@ import { copyFile, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFi
 import path from "node:path";
 
 import { msg } from "../../../src/i18n";
+import { nextRunAt } from "../../../src/core/bot-schedule";
 import {
   BOT_CONVERSATION_MAX_ITEMS,
+  BOT_SCHEDULE_MIN_MINUTES,
+  BOT_SCHEDULE_QUIET_TOKEN,
+  BOT_SCHEDULES_PER_BOT_MAX,
+  DEFAULT_MASTER_NAME,
   BOT_ID_PATTERN,
   CLAUDE_EFFORTS,
   CODEX_DEFAULT_ACCOUNT_ID,
@@ -22,6 +27,8 @@ import {
   type BotModelCatalog,
   type BotPermission,
   type BotProject,
+  type BotSchedule,
+  type BotScheduleCadence,
   type BotsEvent,
   type BotsState,
   type BotTask,
@@ -45,8 +52,10 @@ import {
 import {
   BotConfigError,
   normalizeBot,
+  normalizeSchedule,
   resolveOutputPath,
   sanitizeLoadedBots,
+  sanitizeLoadedSchedules,
   slugify,
 } from "./bot-validation";
 import {
@@ -60,16 +69,28 @@ import { readModelCatalog } from "./model-catalog";
 import type { PreviewService } from "../preview/preview-service";
 
 /**
- * The bots layer, main side. Owns the team (BotConfig), each master's chat,
- * and every delegation (BotTask); runs them all as headless agent CLIs on
- * accounts the user is already signed in to; persists to
- * `<userData>/bots/bots.v1.json`; and tells the renderer every change.
+ * The bots layer, main side. Owns the team (BotConfig), each bot's chat,
+ * every delegation (BotTask) and the routines (BotSchedule); runs them all
+ * as headless agent CLIs on accounts the user is already signed in to;
+ * persists to `<userData>/bots/bots.v1.json`; and tells the renderer every
+ * change.
  *
- * A master turn is one `claude -p` (resumed turn after turn) whose
- * `--mcp-config` points at BotsMcpServer: its `delegate_task` tool lands
- * here and starts a child — `claude -p` on another profile, or `codex exec`
- * on the ChatGPT login, which can generate images. What is told to the
- * agents is behaviour and stays in Portuguese, like the voice brainstorm's.
+ * Every project has a master from the moment it is opened. A master is a
+ * coordinator that is never out of reach:
+ * - its main line is one `claude -p` per turn (resumed turn after turn)
+ *   whose `--mcp-config` points at BotsMcpServer. Its turns are short: a
+ *   delegation never waits — the task runs in the background and, when it
+ *   ends, the master is woken with the result (an "event" turn);
+ * - a message sent while the main line is busy reaches it at its next step
+ *   (the turn's hooks); if no step comes within a moment, a quick line — a
+ *   fresh `claude -p` with the same tools and a digest of the chat —
+ *   answers at once, and what it said and did is handed to the main line;
+ * - it can steer a Claude task mid-way (the task's own hooks), start a
+ *   helper on its own account when no bot fits, and schedule routines.
+ *
+ * Children run `claude -p` on another profile, or `codex exec` on the
+ * ChatGPT login, which can generate images. What is told to the agents is
+ * behaviour and stays in Portuguese, like the voice brainstorm's.
  */
 
 const STATE_VERSION = 1;
@@ -84,19 +105,32 @@ const MAX_RUNNING_TASKS_PER_MASTER = 6;
 const MAX_CHILDREN_PER_MASTER = 12;
 /** Live content (a thought, a file being typed) streams at most this often. */
 const ACTIVITY_STREAM_MS = 250;
-/** How long a wait asked for right after a mid-turn message waits for the
- * master's answer text to arrive first. */
-const OWED_REPLY_GRACE_MS = 400;
+/** How long a message sent to a busy master waits for its main line to
+ * read it at a step before a quick line answers it instead. */
+const QUICK_GRACE_MS = 2_500;
+/** Quick lines of one master running at the same time. */
+const MAX_QUICK_LINES = 3;
+const QUICK_TURN_TIMEOUT_MS = 10 * 60_000;
+/** The quick line answers fast: little thinking. */
+const QUICK_EFFORT = "low";
+/** Results that arrive together wake the master once. */
+const EVENT_DEBOUNCE_MS = 1_500;
+/** Turns a master may take on its own (woken by results) in a row before
+ * it waits for the user: a master that keeps re-delegating stops here. */
+const MAX_AUTO_WAKES = 25;
+/** How the chat reads for a quick line: the latest items, shortened. */
+const DIGEST_ITEMS = 40;
+const DIGEST_ITEM_MAX_CHARS = 700;
+/** How often due routines are looked for. */
+const SCHEDULE_TICK_MS = 20_000;
+/** What a routine run keeps of its answer. */
+const SCHEDULE_SUMMARY_MAX_CHARS = 4_000;
+/** A routine answer this short that says the token is "nothing new". */
+const QUIET_ANSWER_MAX_CHARS = 200;
 /** Claude streams a summary of its thinking as it thinks (in English). */
 const LIVE_SETTINGS = { showThinkingSummaries: true } as const;
 const MASTER_TURN_TIMEOUT_MS = 3 * 60 * 60_000;
 const TASK_TIMEOUT_MS = 60 * 60_000;
-/** How long `delegate_task` holds the master when it waits. */
-const DELEGATE_WAIT_MS = 20 * 60_000;
-/** A master checking in every few minutes sees the team's progress (the
- * last step of each task) without holding the turn for the whole job. */
-const WAIT_DEFAULT_SECONDS = 300;
-const WAIT_MAX_SECONDS = 1_800;
 /** What a tool result carries of a bot's answer. */
 const RESULT_FOR_MASTER_MAX_CHARS = 8_000;
 const TASK_TEXT_MAX_CHARS = 20_000;
@@ -106,6 +140,8 @@ const ROSTER_INSTRUCTIONS_MAX_CHARS = 280;
 const MTIME_SLACK_MS = 2_000;
 /** Where Claude keeps the profiles the terminals log in with. */
 const CLAUDE_PROFILES = [".head-terminal", "claude-profiles"];
+/** The profile the terminals use when none is picked. */
+const DEFAULT_CLAUDE_PROFILE = "default";
 /** Under `<userData>/bots/`: where a generated image the master gave no
  * path for is kept. Never inside the project, whose git must stay clean. */
 const OUTPUT_DIR = "outputs";
@@ -154,6 +190,7 @@ interface PersistedBots {
   tasks: Record<string, BotTask>;
   /** `<masterId>:<botId>` → the child conversation `continue_previous` resumes. */
   childSessions: Record<string, string>;
+  schedules?: BotSchedule[];
 }
 
 interface TaskRun {
@@ -161,13 +198,25 @@ interface TaskRun {
   stop(): Promise<void>;
 }
 
+/** A turn of a bot's own chat (a master's main line, or a child's). */
 interface MasterRun {
   process: RunningAgentProcess | null;
   stopRequested: boolean;
-  /** Messages handed over mid-turn that the master has not answered in
-   * text yet: it is held to answer before it goes back to waiting. */
-  owesReply?: string[];
 }
+
+/** A master's quick line: one fresh `claude -p` answering what the user
+ * wrote while the main line was busy. */
+interface QuickRun {
+  /** Its own MCP path, so what it does is told apart from the main line. */
+  key: string;
+  masterId: string;
+  process: RunningAgentProcess | null;
+  stopRequested: boolean;
+  /** What it did through the tools, for the main line. */
+  actions: string[];
+}
+
+type TaskOrigin = { scheduleId?: string; helper?: boolean };
 
 export interface BotOrchestratorOptions {
   userDataPath: string;
@@ -182,6 +231,11 @@ export interface BotOrchestratorOptions {
   preview?: Pick<PreviewService, "requestOpen" | "captureFor" | "capturesDir">;
   /** For tests: an MCP server double. */
   mcp?: Pick<BotsMcpServer, "configFor" | "hookSettingsFor" | "close">;
+  /** Runs due routines on a timer (default). Tests call runDueSchedules(). */
+  scheduler?: boolean;
+  /** For tests: how long a busy master's message waits before a quick line
+   * answers it, and how long results wait to wake it. */
+  timing?: { quickGraceMs?: number; eventDebounceMs?: number };
 }
 
 function errorMessage(error: unknown): string {
@@ -205,6 +259,17 @@ function oneLine(text: string, max: number): string {
 
 function truncate(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max)}\n[…cortado: ${text.length - max} caracteres]` : text;
+}
+
+/** A user's words inside a note to the master. */
+function quoted(text: string): string {
+  return `"${text.length > 600 ? `${text.slice(0, 599)}…` : text}"`;
+}
+
+/** Shortened, keeping its line breaks (a routine's answer is a list). */
+function oneLineKeepBreaks(text: string, max: number): string {
+  const trimmed = text.trim();
+  return trimmed.length > max ? `${trimmed.slice(0, max - 1)}…` : trimmed;
 }
 
 function seconds(ms: number): string {
@@ -309,9 +374,32 @@ export class BotOrchestrator {
   >();
   /** Messages sent to a bot while it worked, not handed over yet. */
   private readonly inbox = new Map<string, Array<{ itemId: string; text: string }>>();
-  /** A master's waits (wait_for_tasks, delegate_task) that end early when
-   * the user writes, so the message is read at once. */
-  private readonly inboxWaiters = new Map<string, Set<() => void>>();
+  /** By master: results and routine alerts its main line has not read yet. */
+  private readonly events = new Map<string, string[]>();
+  private readonly eventTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** By master: turns taken on its own since the user last wrote. */
+  private readonly autoWakes = new Map<string, number>();
+  /** By master: its quick lines running now. */
+  private readonly quickRuns = new Map<string, Set<QuickRun>>();
+  /** By quick line MCP key. */
+  private readonly quickKeys = new Map<string, QuickRun>();
+  /** By master: what its quick lines said and did, for the main line. */
+  private readonly sideNotes = new Map<string, string[]>();
+  /** A busy master's message, waiting a moment for the main line. */
+  private readonly graceTimers = new Set<ReturnType<typeof setTimeout>>();
+  /** By task: what its master told it mid-way, not read yet. */
+  private readonly steering = new Map<string, string[]>();
+  /** By task: what a routine run said, held back until it is known to be
+   * worth showing (a run with nothing new stays out of the chat). */
+  private readonly deferred = new Map<string, BotChatItem[]>();
+  /** Tasks stopped together with their master: no result wakes it. */
+  private readonly silenced = new Set<string>();
+  private schedules: BotSchedule[] = [];
+  /** By routine: the task of its run going now. */
+  private readonly scheduleRuns = new Map<string, string>();
+  private scheduleTimer: ReturnType<typeof setInterval> | null = null;
+  private readonly quickGraceMs: number;
+  private readonly eventDebounceMs: number;
   private readonly loaded: Promise<void>;
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
   private firstPendingSave: number | null = null;
@@ -328,6 +416,8 @@ export class BotOrchestrator {
     this.now = options.now ?? Date.now;
     this.env = options.env ?? process.env;
     this.preview = options.preview;
+    this.quickGraceMs = options.timing?.quickGraceMs ?? QUICK_GRACE_MS;
+    this.eventDebounceMs = options.timing?.eventDebounceMs ?? EVENT_DEBOUNCE_MS;
     this.mcp = options.mcp ?? new BotsMcpServer({
       log: this.log,
       handler: {
@@ -337,7 +427,14 @@ export class BotOrchestrator {
         hook: (masterId, event) => this.hookAnswer(masterId, event),
       },
     });
-    this.loaded = this.load();
+    this.loaded = this.load()
+      .then(() => this.ensureMasters())
+      .catch((error: unknown) => {
+        this.log("bots.load_failed", { reason: errorMessage(error) });
+      })
+      .then(() => {
+        if (options.scheduler !== false && !this.disposed) this.startScheduler();
+      });
   }
 
   // ------------------------------------------------------------------ API
@@ -356,7 +453,8 @@ export class BotOrchestrator {
 
   async addProject(folder: string): Promise<BotsState> {
     await this.loaded;
-    await this.openProject(folder);
+    const project = await this.openProject(folder);
+    await this.ensureMaster(project);
     this.changedState();
     return this.snapshot();
   }
@@ -366,7 +464,7 @@ export class BotOrchestrator {
     const project = this.findProject(folder);
     if (project) {
       for (const master of this.bots.filter((bot) => bot.parentId === null && bot.cwd === project.path)) {
-        await this.deleteBot(master.id);
+        await this.removeBot(master.id);
       }
       this.projects = this.projects.filter((item) => item !== project);
       this.changedState();
@@ -397,8 +495,22 @@ export class BotOrchestrator {
     return this.snapshot();
   }
 
+  /** Deletes a child, or a master with its team — but never a project's
+   * only master: the project is what goes, then (removeProject). */
   async deleteBot(botId: string): Promise<BotsState> {
     await this.loaded;
+    const bot = this.findBot(botId);
+    if (
+      bot.parentId === null
+      && !this.bots.some((other) => other.parentId === null && other.id !== bot.id && other.cwd === bot.cwd)
+    ) {
+      throw new BotConfigError(msg.main.bots.lastMaster);
+    }
+    await this.removeBot(botId);
+    return this.snapshot();
+  }
+
+  private async removeBot(botId: string): Promise<void> {
     const bot = this.findBot(botId);
     const removed = new Set([bot.id]);
     if (bot.parentId === null) {
@@ -413,6 +525,8 @@ export class BotOrchestrator {
       for (const key of [...this.childSessions.keys()]) {
         if (key.startsWith(`${bot.id}:`)) this.childSessions.delete(key);
       }
+      this.sideNotes.delete(bot.id);
+      this.autoWakes.delete(bot.id);
       await rm(this.mcpConfigPath(bot.id), { force: true }).catch(() => undefined);
     }
     await Promise.all(
@@ -420,9 +534,9 @@ export class BotOrchestrator {
         .filter((task) => removed.has(task.botId) && task.status === "running")
         .map((task) => this.cancelTask(task.id)),
     );
+    this.schedules = this.schedules.filter((schedule) => !removed.has(schedule.botId));
     this.bots = this.bots.filter((item) => !removed.has(item.id));
     this.changedState();
-    return this.snapshot();
   }
 
   async send(botId: string, text: string): Promise<void> {
@@ -433,25 +547,34 @@ export class BotOrchestrator {
     if (message.length > BOT_MESSAGE_MAX_LENGTH) {
       throw new BotConfigError(msg.main.bots.messageTooLong(BOT_MESSAGE_MAX_LENGTH));
     }
+    // The user wrote: the master may wake on its own again.
+    if (target.parentId === null) this.autoWakes.delete(target.id);
     const conversation = this.conversation(target.id);
     if (conversation.running || this.masterRuns.has(target.id)) {
-      // Working: the message waits in the bot's inbox. A master gets it at
-      // its next step (the turn's hooks); anything left is the next turn.
+      // Working: the message waits in the bot's inbox for a moment. A
+      // Claude bot reads it at its next step (the turn's hooks); a master
+      // whose step does not come answers it on a quick line instead.
       const item: BotChatItem = { id: randomUUID(), kind: "user", text: message, at: this.now(), pending: true };
       this.pushItem(conversation, item);
       const queued = this.inbox.get(target.id) ?? [];
       queued.push({ itemId: item.id, text: message });
       this.inbox.set(target.id, queued);
       this.changedConversation(conversation);
-      for (const wake of this.inboxWaiters.get(target.id) ?? []) wake();
+      if (target.parentId === null) this.armQuickLine(target.id);
       return;
     }
     await this.beginTurn(target, message, true);
   }
 
   /** Starts one turn of a bot's chat; the turn after it runs whatever
-   * arrived too late to be handed over mid-turn. */
-  private async beginTurn(target: BotConfig, message: string, showUserItem: boolean): Promise<void> {
+   * arrived too late to be handed over mid-turn. `event`: the master was
+   * woken by results, not by the user. */
+  private async beginTurn(
+    target: BotConfig,
+    message: string,
+    showUserItem: boolean,
+    kind: "user" | "event" = "user",
+  ): Promise<void> {
     const conversation = this.conversation(target.id);
     // Reserved before the first await: two sends arriving together must not
     // both start a turn and resume one conversation twice.
@@ -467,10 +590,17 @@ export class BotOrchestrator {
     if (showUserItem) {
       this.pushItem(conversation, { id: randomUUID(), kind: "user", text: message, at: this.now() });
     }
+    if (kind === "event") this.autoWakes.set(target.id, (this.autoWakes.get(target.id) ?? 0) + 1);
     conversation.running = true;
     this.changedConversation(conversation);
+    // What the quick lines did meanwhile opens the master's next turn, and
+    // results still unread (held while its login failed) close it.
+    const pending = target.parentId === null && kind === "user" ? this.takeEvents(target.id) : [];
+    const input = target.parentId === null
+      ? this.withSideNotes(target.id, pending.length > 0 ? `${message}\n\n${this.eventText(pending)}` : message)
+      : message;
 
-    void this.runTurn(target, message, run)
+    void this.runTurn(target, input, run)
       .catch((error: unknown) => {
         this.pushItem(conversation, { id: randomUUID(), kind: "error", text: errorMessage(error), at: this.now() });
       })
@@ -484,18 +614,27 @@ export class BotOrchestrator {
           return;
         }
         this.changedConversation(conversation);
-        void this.drainInbox(target.id);
+        void this.afterTurn(target.id);
       });
   }
 
-  /** Messages still waiting once a turn ended become the next turn. */
-  private async drainInbox(botId: string): Promise<void> {
+  /** Once a turn ended: the messages still waiting become the next turn
+   * (with any results that came meanwhile); else the results alone. */
+  private async afterTurn(botId: string): Promise<void> {
     const bot = this.bots.find((item) => item.id === botId);
     if (!bot || this.masterRuns.has(botId) || this.disposed) return;
     const messages = this.takeInbox(botId);
-    if (messages.length === 0) return;
+    if (messages.length === 0) {
+      if (bot.parentId === null) this.scheduleEventTurn(botId);
+      return;
+    }
+    const events = bot.parentId === null ? this.takeEvents(botId) : [];
+    const text = [
+      messages.map((item) => item.text).join("\n\n"),
+      ...(events.length > 0 ? [this.eventText(events)] : []),
+    ].join("\n\n");
     try {
-      await this.beginTurn(bot, messages.map((item) => item.text).join("\n\n"), false);
+      await this.beginTurn(bot, text, false);
     } catch (error) {
       const conversation = this.conversation(botId);
       this.pushItem(conversation, { id: randomUUID(), kind: "error", text: errorMessage(error), at: this.now() });
@@ -519,31 +658,50 @@ export class BotOrchestrator {
   }
 
   /**
-   * The hooks of a master's turn (see BotsMcpServer.hookSettingsFor): after
-   * each step (PostToolUse) the user's queued messages ride along as context;
-   * at the end (Stop) they keep the turn going instead of being left for the
-   * next one.
+   * The hooks of a Claude turn (see BotsMcpServer.hookSettingsFor). A bot's
+   * chat turn: after each step (PostToolUse) the user's queued messages — and,
+   * for a master, the results that arrived and what its quick lines did —
+   * ride along as context; at the end (Stop) messages and results keep the
+   * turn going instead of waiting for the next. A task (`task-<id>`): what
+   * its master told it mid-way.
    */
-  private hookAnswer(masterId: string, event: Record<string, unknown>): Record<string, unknown> {
-    const run = this.masterRuns.get(masterId);
+  private hookAnswer(key: string, event: Record<string, unknown>): Record<string, unknown> {
     const name = event.hook_event_name;
-    if (!run || run.stopRequested || (name !== "PostToolUse" && name !== "Stop")) return {};
-    if (!(this.inbox.get(masterId)?.length)) return {};
-    const taken = this.takeInbox(masterId);
-    run.owesReply = [...(run.owesReply ?? []), ...taken.map((item) => item.text)];
-    const list = taken.map((item) => `- ${item.text}`).join("\n");
-    if (name === "Stop") {
-      return {
-        decision: "block",
-        reason: `O usuário mandou mensagens novas enquanto você trabalhava. Responda a ele agora em texto e atenda ao pedido antes de terminar (o que já está rodando continua rodando):\n${list}`,
-      };
+    if (name !== "PostToolUse" && name !== "Stop") return {};
+    if (key.startsWith("task-")) return this.taskHookAnswer(key.slice("task-".length), name);
+    const run = this.masterRuns.get(key);
+    if (!run || run.stopRequested) return {};
+    const isMaster = this.bots.some((bot) => bot.id === key && bot.parentId === null);
+    const messages = this.inbox.get(key)?.length ? this.takeInbox(key) : [];
+    const events = isMaster ? this.takeEvents(key) : [];
+    const notes = isMaster && name === "PostToolUse" ? this.takeSideNotes(key) : [];
+    if (messages.length === 0 && events.length === 0 && notes.length === 0) return {};
+    const list = messages.map((item) => `- ${item.text}`).join("\n");
+    const parts: string[] = [];
+    if (messages.length > 0) {
+      parts.push(
+        name === "Stop"
+          ? `O usuário mandou mensagens novas enquanto você trabalhava. Responda a ele agora em texto e atenda ao pedido antes de terminar (o que já está rodando continua rodando):\n${list}`
+          : `Mensagens novas do usuário, enviadas enquanto você trabalhava. Responda a ele AGORA em texto, em 1–2 frases (o que está acontecendo e o próximo passo), antes de usar qualquer outra ferramenta; depois siga, sem abandonar o que já está rodando:\n${list}`,
+      );
     }
-    return {
-      hookSpecificOutput: {
-        hookEventName: "PostToolUse",
-        additionalContext: `Mensagens novas do usuário, enviadas enquanto você trabalhava. Responda a ele AGORA em texto, em 1–2 frases (o que está acontecendo e o próximo passo), antes de usar qualquer outra ferramenta; depois siga, sem abandonar o que já está rodando:\n${list}`,
-      },
-    };
+    if (notes.length > 0) parts.push(this.sideNotesText(notes));
+    if (events.length > 0) parts.push(this.eventText(events));
+    if (name === "Stop") return { decision: "block", reason: parts.join("\n\n") };
+    return { hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: parts.join("\n\n") } };
+  }
+
+  /** A Claude task's hooks: what its master told it mid-way, at its next step. */
+  private taskHookAnswer(taskId: string, name: "PostToolUse" | "Stop"): Record<string, unknown> {
+    const task = this.tasks.get(taskId);
+    const notes = this.steering.get(taskId) ?? [];
+    if (!task || task.status !== "running" || notes.length === 0) return {};
+    this.steering.delete(taskId);
+    const master = this.bots.find((bot) => bot.id === task.masterId);
+    const text = `Recado do master "${master?.name ?? ""}" enquanto você trabalha — siga-o, ajustando o que for preciso, sem recomeçar do zero:\n${notes.map((note) => `- ${note}`).join("\n")}`;
+    for (const note of notes) this.addStep(task, msg.main.bots.steps.steered(oneLine(note, 80)));
+    if (name === "Stop") return { decision: "block", reason: text };
+    return { hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: text } };
   }
 
   async stop(botId: string): Promise<void> {
@@ -553,22 +711,32 @@ export class BotOrchestrator {
       run.stopRequested = true;
       await run.process?.stop();
     }
+    const quick = [...(this.quickRuns.get(botId) ?? [])];
+    for (const line of quick) line.stopRequested = true;
+    await Promise.all(quick.map((line) => line.process?.stop()));
+    // Stopped is stopped: nothing it started wakes it again.
+    this.events.delete(botId);
+    const timer = this.eventTimers.get(botId);
+    if (timer) clearTimeout(timer);
+    this.eventTimers.delete(botId);
     // A master's tasks stop with it; a child has none of its own.
     await this.cancelMasterTasks(botId);
   }
 
   private async cancelMasterTasks(masterId: string): Promise<void> {
-    await Promise.all(
-      [...this.tasks.values()]
-        .filter((task) => task.masterId === masterId && task.status === "running")
-        .map((task) => this.taskRuns.get(task.id)?.stop()),
+    const running = [...this.tasks.values()].filter(
+      (task) => task.masterId === masterId && task.status === "running" && !task.scheduleId,
     );
+    for (const task of running) this.silenced.add(task.id);
+    await Promise.all(running.map((task) => this.taskRuns.get(task.id)?.stop()));
   }
 
   async newConversation(botId: string): Promise<void> {
     await this.loaded;
     const bot = this.findBot(botId);
-    if (this.masterRuns.has(bot.id)) throw new BotConfigError(msg.main.bots.turnRunning);
+    if (this.masterRuns.has(bot.id) || (this.quickRuns.get(bot.id)?.size ?? 0) > 0) {
+      throw new BotConfigError(msg.main.bots.turnRunning);
+    }
     const fresh: BotConversation = {
       botId: bot.id,
       items: [{ id: randomUUID(), kind: "notice", text: msg.main.bots.newConversation, at: this.now() }],
@@ -579,6 +747,8 @@ export class BotOrchestrator {
       for (const key of [...this.childSessions.keys()]) {
         if (key.startsWith(`${bot.id}:`)) this.childSessions.delete(key);
       }
+      this.sideNotes.delete(bot.id);
+      this.events.delete(bot.id);
     }
     this.changedConversation(fresh);
   }
@@ -593,6 +763,228 @@ export class BotOrchestrator {
   async cancelTask(taskId: string): Promise<void> {
     await this.loaded;
     await this.taskRuns.get(taskId)?.stop();
+  }
+
+  // ----------------------------------------------------------- routines
+
+  async saveSchedule(value: unknown): Promise<BotsState> {
+    await this.loaded;
+    this.putSchedule(normalizeSchedule(value, this.bots, this.schedules, this.now()));
+    return this.snapshot();
+  }
+
+  private putSchedule(schedule: BotSchedule): BotSchedule {
+    const index = this.schedules.findIndex((item) => item.id === schedule.id);
+    if (
+      index < 0
+      && this.schedules.filter((item) => item.botId === schedule.botId).length >= BOT_SCHEDULES_PER_BOT_MAX
+    ) {
+      throw new BotConfigError(msg.main.bots.schedulesPerBot(BOT_SCHEDULES_PER_BOT_MAX));
+    }
+    // A run going now keeps its place: the next one follows it.
+    if (this.scheduleRuns.has(schedule.id) && index >= 0) {
+      schedule.lastRun = this.schedules[index].lastRun;
+    }
+    this.schedules = index >= 0
+      ? this.schedules.map((item) => (item.id === schedule.id ? schedule : item))
+      : [...this.schedules, schedule];
+    this.changedState();
+    // A routine due now (a new interval one) starts without waiting a tick.
+    if (this.scheduleTimer) queueMicrotask(() => void this.runDueSchedules());
+    return schedule;
+  }
+
+  async deleteSchedule(scheduleId: string): Promise<BotsState> {
+    await this.loaded;
+    const schedule = this.schedules.find((item) => item.id === scheduleId);
+    if (!schedule) throw new BotConfigError(msg.main.bots.scheduleNotFound);
+    const taskId = this.scheduleRuns.get(scheduleId);
+    if (taskId) await this.cancelTask(taskId);
+    this.schedules = this.schedules.filter((item) => item.id !== scheduleId);
+    this.changedState();
+    return this.snapshot();
+  }
+
+  async runScheduleNow(scheduleId: string): Promise<BotsState> {
+    await this.loaded;
+    const schedule = this.schedules.find((item) => item.id === scheduleId);
+    if (!schedule) throw new BotConfigError(msg.main.bots.scheduleNotFound);
+    if (this.scheduleRuns.has(scheduleId)) throw new BotConfigError(msg.main.bots.scheduleRunning);
+    await this.fireSchedule(schedule);
+    return this.snapshot();
+  }
+
+  /** Starts every enabled routine whose time came (one run each: a routine
+   * still running skips its turn). Tests call it with their own clock. */
+  async runDueSchedules(): Promise<void> {
+    await this.loaded;
+    if (this.disposed) return;
+    const now = this.now();
+    for (const schedule of [...this.schedules]) {
+      if (!schedule.enabled || schedule.nextRunAt === null || schedule.nextRunAt > now) continue;
+      if (this.scheduleRuns.has(schedule.id)) continue;
+      try {
+        await this.fireSchedule(schedule);
+      } catch (error) {
+        this.log("bots.schedule_failed", { reason: errorMessage(error) });
+      }
+    }
+  }
+
+  private startScheduler(): void {
+    if (this.scheduleTimer) return;
+    this.scheduleTimer = setInterval(() => void this.runDueSchedules(), SCHEDULE_TICK_MS);
+    this.scheduleTimer.unref?.();
+    void this.runDueSchedules();
+  }
+
+  /** One run of a routine: a task of its bot (a master's own routine runs
+   * as its helper), told what the previous run found. */
+  private async fireSchedule(schedule: BotSchedule): Promise<void> {
+    const bot = this.findBot(schedule.botId);
+    const master = bot.parentId === null ? bot : this.findMaster(bot.parentId);
+    const now = this.now();
+    const previous = schedule.lastRun;
+    const runner = bot.parentId === null ? this.helperConfig(master) : bot;
+    let task: BotTask;
+    try {
+      task = await this.startTask(master, runner, this.scheduleTaskText(schedule, previous ?? null), undefined, false, {
+        scheduleId: schedule.id,
+        ...(bot.parentId === null ? { helper: true } : {}),
+      });
+    } catch (error) {
+      schedule.lastRun = { at: now, finishedAt: now, status: "error", summary: errorMessage(error) };
+      schedule.nextRunAt = this.followingRun(schedule, now);
+      this.changedState();
+      throw error;
+    }
+    this.scheduleRuns.set(schedule.id, task.id);
+    schedule.lastRun = { at: now, status: "running", taskId: task.id };
+    schedule.nextRunAt = this.followingRun(schedule, now);
+    this.changedState();
+  }
+
+  /** When a routine that started `now` runs next; a one-off one is done. */
+  private followingRun(schedule: BotSchedule, now: number): number | null {
+    if (schedule.cadence.kind === "once") {
+      schedule.enabled = false;
+      return null;
+    }
+    return schedule.enabled ? nextRunAt(schedule.cadence, now, now) : null;
+  }
+
+  private scheduleTaskText(schedule: BotSchedule, previous: BotSchedule["lastRun"] | null): string {
+    const lines = [
+      `Esta é uma execução automática da rotina "${schedule.title}" (${this.cadenceText(schedule.cadence)}). Ninguém está acompanhando agora: faça sozinho, sem perguntar nada.`,
+      "",
+      schedule.prompt,
+      "",
+      "## Execução anterior",
+      previous && previous.status !== "running"
+        ? `${new Date(previous.at).toLocaleString("pt-BR")} — ${
+            previous.status === "quiet" ? "nada novo" : previous.status === "error" ? "falhou" : "avisou"
+          }${previous.summary && previous.status !== "quiet" ? `:\n${truncate(previous.summary, 2_000)}` : ""}`
+        : "(esta é a primeira)",
+      "",
+      "## Como responder",
+    ];
+    if (schedule.report === "changes") {
+      lines.push(
+        `- Se não houver nada que mereça a atenção do usuário — nada que bata com as condições acima, ou nada novo desde a execução anterior —, responda exatamente ${BOT_SCHEDULE_QUIET_TOKEN} e mais nada.`,
+        "- Se houver, responda com um resumo curto e direto do que importa (itens, links, números), sem repetir o que a execução anterior já avisou.",
+      );
+    } else {
+      lines.push("- Responda com um resumo curto e direto do resultado.");
+    }
+    return lines.join("\n");
+  }
+
+  /** "a cada 15 min, dias úteis 09:00–18:00", for the agents (Portuguese). */
+  private cadenceText(cadence: BotScheduleCadence): string {
+    const dayNames = ["dom", "seg", "ter", "qua", "qui", "sex", "sáb"];
+    const days = (list: number[] | undefined) =>
+      !list || list.length === 7
+        ? "todo dia"
+        : list.length === 5 && [1, 2, 3, 4, 5].every((day) => list.includes(day))
+          ? "dias úteis"
+          : list.map((day) => dayNames[day]).join(", ");
+    if (cadence.kind === "interval") {
+      const every = cadence.minutes % 60 === 0 ? `${cadence.minutes / 60} h` : `${cadence.minutes} min`;
+      const window = cadence.from && cadence.to ? ` ${cadence.from}–${cadence.to}` : "";
+      return `a cada ${every}${cadence.days || window ? `, ${days(cadence.days)}${window}` : ""}`;
+    }
+    if (cadence.kind === "daily") return `${days(cadence.days)} às ${cadence.time}`;
+    return `uma vez, em ${new Date(cadence.at).toLocaleString("pt-BR")}`;
+  }
+
+  /**
+   * A routine run ended. Nothing new: it stays out of every chat. Something
+   * found (or a report): its card and work go into the bot's chat, the
+   * master is woken with it, and the renderer may notify. A failure is told
+   * once, not on every run of a broken routine.
+   */
+  private settleScheduleRun(task: BotTask): void {
+    const scheduleId = task.scheduleId as string;
+    if (this.scheduleRuns.get(scheduleId) === task.id) this.scheduleRuns.delete(scheduleId);
+    const held = this.deferred.get(task.id) ?? [];
+    this.deferred.delete(task.id);
+    const schedule = this.schedules.find((item) => item.id === scheduleId);
+    if (!schedule) return;
+    const previous = schedule.lastRun?.taskId === task.id ? undefined : schedule.lastRun;
+    const answer = (task.result ?? "").trim();
+    const quiet = task.status === "done"
+      && schedule.report === "changes"
+      && task.files.length === 0
+      && answer.length <= QUIET_ANSWER_MAX_CHARS
+      && answer.toUpperCase().includes(BOT_SCHEDULE_QUIET_TOKEN);
+    const failed = task.status !== "done";
+    const summary = quiet
+      ? msg.main.bots.scheduleQuiet
+      : oneLineKeepBreaks(failed ? task.error ?? msg.main.bots.cancelled : answer, SCHEDULE_SUMMARY_MAX_CHARS);
+    schedule.lastRun = {
+      at: task.startedAt,
+      finishedAt: task.finishedAt ?? this.now(),
+      status: quiet ? "quiet" : failed ? "error" : "alert",
+      summary,
+      taskId: task.id,
+    };
+    if (quiet) {
+      // Nothing to look back at: the run leaves no task behind.
+      this.tasks.delete(task.id);
+      this.changedState();
+      return;
+    }
+    const bot = this.bots.find((item) => item.id === schedule.botId);
+    if (bot) {
+      const conversation = this.conversation(bot.id);
+      this.pushItem(conversation, { id: randomUUID(), kind: "delegation", taskId: task.id, at: task.startedAt });
+      // A master's own routine shows as its card; a child's with its work.
+      if (!task.helper) for (const item of held) this.pushItem(conversation, item);
+      this.changedConversation(conversation);
+    }
+    this.changedState();
+    if (task.status === "cancelled") return;
+    const repeatedFailure = failed && previous?.status === "error";
+    if (repeatedFailure) return;
+    this.emit({
+      type: "alert",
+      botId: schedule.botId,
+      scheduleId: schedule.id,
+      title: schedule.title,
+      text: oneLine(summary, 240),
+      ...(failed ? { error: true } : {}),
+    });
+    const owner = bot?.parentId === null ? bot : this.bots.find((item) => item.id === bot?.parentId);
+    if (owner) {
+      const who = bot && bot.id !== owner.id ? ` de ${bot.name}` : "";
+      const files = task.files.length > 0 ? `\nArquivos:\n${task.files.map((file) => `- ${file.path}`).join("\n")}` : "";
+      this.pushEvent(
+        owner.id,
+        failed
+          ? `A rotina "${schedule.title}"${who} falhou: ${summary}`
+          : `A rotina "${schedule.title}"${who} (${this.cadenceText(schedule.cadence)}) ${schedule.report === "changes" ? "encontrou algo" : "terminou"}:\n${truncate(answer, RESULT_FOR_MASTER_MAX_CHARS)}${files}`,
+      );
+    }
   }
 
   async getAccounts(): Promise<BotAccountsInfo> {
@@ -641,9 +1033,21 @@ export class BotOrchestrator {
     if (this.disposed) return;
     this.disposed = true;
     await this.loaded.catch(() => undefined);
+    if (this.scheduleTimer) clearInterval(this.scheduleTimer);
+    this.scheduleTimer = null;
+    for (const timer of this.graceTimers) clearTimeout(timer);
+    this.graceTimers.clear();
+    for (const timer of this.eventTimers.values()) clearTimeout(timer);
+    this.eventTimers.clear();
     for (const run of this.masterRuns.values()) {
       run.stopRequested = true;
       await run.process?.stop().catch(() => undefined);
+    }
+    for (const lines of this.quickRuns.values()) {
+      for (const line of lines) {
+        line.stopRequested = true;
+        await line.process?.stop().catch(() => undefined);
+      }
     }
     await Promise.all([...this.taskRuns.values()].map((run) => run.stop().catch(() => undefined)));
     for (const task of this.tasks.values()) {
@@ -674,7 +1078,9 @@ export class BotOrchestrator {
     const isMaster = bot.parentId === null;
     const cwd = this.botCwd(bot);
     const configPath = isMaster ? await this.writeMcpConfig(bot.id) : null;
-    const hooksPath = isMaster ? await this.writeHookSettings(bot.id) : null;
+    // Claude reads what the user writes mid-turn at its next step; Codex
+    // has no hooks, so its messages wait for the turn to end.
+    const hooksPath = bot.engine === "claude" ? await this.writeHookSettings(bot.id) : null;
     // Stopped or deleted while the config was being written.
     if (run.stopRequested || !this.bots.some((item) => item.id === bot.id)) {
       if (configPath && !this.bots.some((item) => item.id === bot.id)) {
@@ -705,18 +1111,16 @@ export class BotOrchestrator {
           args.push(
             "--mcp-config", configPath,
             "--allowedTools", `mcp__${BOTS_MCP_SERVER_NAME}`,
-            ...(hooksPath ? ["--settings", hooksPath] : []),
             // The viewer's screenshots, which capture_preview asks it to Read.
             ...(this.preview ? ["--add-dir", this.preview.capturesDir] : []),
             "--append-system-prompt", this.masterSystemPrompt(bot),
           );
-          // A delegation holds its tool call while the child works.
-          env.MCP_TOOL_TIMEOUT = String(2 * 60 * 60_000);
+          env.MCP_TOOL_TIMEOUT = String(10 * 60_000);
           env.MCP_TIMEOUT = "60000";
         } else {
           args.push("--append-system-prompt", this.directPrompt(bot, cwd));
-          args.push("--settings", await this.liveSettingsPath());
         }
+        args.push("--settings", hooksPath ?? (await this.liveSettingsPath()));
         if (bot.model) args.push("--model", bot.model);
         if (bot.effort) args.push("--effort", bot.effort);
         if (resumeId) args.push("--resume", resumeId);
@@ -751,7 +1155,6 @@ export class BotOrchestrator {
               conversation.agentSessionId = event.sessionId;
             } else if (event.kind === "text") {
               sawText = true;
-              if (isMaster) delete run.owesReply;
               lastText = { id: randomUUID(), text: event.text };
               this.pushItem(conversation, { id: lastText.id, kind: "assistant", text: event.text, at: this.now() });
               this.changedConversation(conversation);
@@ -824,8 +1227,9 @@ export class BotOrchestrator {
       this.pushItem(conversation, { id: randomUUID(), kind: "notice", text: msg.main.bots.stopped, at: this.now() });
       return;
     }
+    // A master's tasks outlive its turn, failed or not: they run on their
+    // own and their results wake it (or wait for its next message).
     if (outcome.stopped === "timeout") {
-      if (isMaster) await this.cancelMasterTasks(bot.id);
       this.pushItem(conversation, {
         id: randomUUID(),
         kind: "error",
@@ -837,8 +1241,6 @@ export class BotOrchestrator {
     const final = result as Extract<AgentLineEvent, { kind: "result" }> | null;
     const auth = { engine: bot.engine, accountId: bot.accountId };
     const fail = async (message: string, context: string) => {
-      // Nobody is left to wait for what a master delegated.
-      if (isMaster) await this.cancelMasterTasks(bot.id);
       this.pushItem(conversation, {
         id: randomUUID(),
         kind: "error",
@@ -901,47 +1303,373 @@ export class BotOrchestrator {
   private masterSystemPrompt(master: BotConfig): string {
     return [
       `# Você é o bot master "${master.name}" do Head Terminal`,
-      `Você coordena um time de bots que trabalham na pasta do projeto: ${master.cwd ?? ""}`,
+      `Você coordena o time de bots deste projeto, na pasta: ${master.cwd ?? ""}`,
       "O usuário fala com você por um chat do Head Terminal. Você roda sem terminal interativo: ninguém aprova pedidos de permissão no meio do caminho, então siga com o que puder fazer.",
       "",
-      "## Como delegar",
-      `Use as ferramentas do servidor MCP ${BOTS_MCP_SERVER_NAME}:`,
-      "- list_bots: o time atual e a especialidade de cada bot (o time pode mudar entre mensagens; na dúvida, chame).",
-      "- delegate_task: entrega uma tarefa a um bot. O bot começa SEM o contexto desta conversa: escreva a tarefa completa e autossuficiente (objetivo, arquivos relevantes, restrições, formato e caminho de saída).",
-      "- wait_for_tasks: espera tarefas disparadas com wait=false.",
-      "- cancel_task: cancela uma tarefa em andamento.",
+      "## Seu jeito de trabalhar",
+      "Você é um coordenador rápido: o usuário pode mandar várias mensagens seguidas, a qualquer momento, e espera resposta na hora — nunca o deixe esperando.",
+      "1. Responda primeiro, em texto, em 1–3 frases: o que entendeu e o que vai fazer. Depois aja.",
+      "2. Trabalho que leva mais de ~1 minuto (implementar, investigar a fundo, rodar build ou testes, gerar arquivos) NÃO é feito por você: delegue com delegate_task. Se nenhum bot do time cobre o trabalho, omita `bot`: um ajudante (Claude Code na sua conta) faz em segundo plano. Você mesmo faz só o rápido: ler um arquivo, responder uma dúvida, um comando curto.",
+      "3. delegate_task nunca espera: a tarefa roda em segundo plano e você termina o seu turno. Quando ela acabar, o Head Terminal te acorda com uma [Atualização automática] trazendo o resultado: confira, conte ao usuário em poucas frases e siga com o próximo passo (delegue o que dependia dele).",
+      "4. Divida o pedido em partes e delegue as independentes AO MESMO TEMPO, cada uma ao bot da especialidade certa (todas no mesmo passo). O bot começa SEM o contexto desta conversa: escreva a tarefa completa e autossuficiente (objetivo, arquivos relevantes, restrições, formato e caminho de saída).",
+      "5. O usuário pode mudar de ideia no meio do caminho: ajuste na hora. Para corrigir uma tarefa em andamento, use message_task (o bot recebe o recado no próximo passo); se não der, cancel_task e delegue de novo.",
+      "6. Mensagens novas do usuário chegam no meio do seu trabalho (como contexto depois de uma ferramenta, ou como aviso quando você tentar terminar): responda a elas na hora, em texto, antes de seguir.",
+      "7. Às vezes uma linha rápida sua já respondeu ao usuário enquanto você estava ocupado: você recebe o resumo do que ela disse e fez. Não responda de novo; leve em conta e ajuste o que estiver fazendo.",
       "",
-      "Como trabalhar um pedido:",
-      "1. Divida o pedido em partes e veja quais bots do time cobrem cada parte (pela especialidade de cada um). Um pedido como \"crie um personagem 3D\" envolve várias partes (modelagem, textura, código, áudio…): use TODOS os bots que cobrem alguma delas, não só um.",
-      "2. Delegue as partes independentes AO MESMO TEMPO: um delegate_task com wait=false para cada bot, todos no mesmo passo, e depois wait_for_tasks. Só espere uma parte antes da outra quando uma depende do resultado da outra.",
-      "3. O que nenhum bot cobre, faça você mesmo (de preferência enquanto os bots trabalham).",
-      "4. Acompanhe por wait_for_tasks: ele mostra o último passo de cada tarefa. Fique na visão geral; não refaça o trabalho dos bots. Se algo falhar, redistribua ou corrija.",
-      "5. Mensagens novas do usuário podem chegar a qualquer momento enquanto você trabalha (como contexto depois de uma ferramenta, ou como aviso quando você tentar terminar). PRIMEIRO responda a ele em texto, na hora, em 1–2 frases (o que está acontecendo agora e o próximo passo); só depois use ferramentas, ajuste, delegue mais ou crie bots, sem abandonar o que já está rodando.",
-      "6. O usuário acompanha você pelo chat: quando wait_for_tasks voltar com tarefas ainda rodando, escreva uma linha curta de status (quem está fazendo o quê, e o que já ficou pronto) antes de esperar de novo. Nunca passe minutos em silêncio.",
+      "## Montar e ajustar o time",
+      "- list_bots: o time, as tarefas em andamento e as rotinas (o time pode mudar entre mensagens; na dúvida, chame).",
+      "- create_bot / update_bot / delete_bot: crie bots quando o usuário pedir, ou proponha quando um tipo de trabalho se repete. Antes, chame list_bot_options para escolher motor, conta, modelo e raciocínio adequados à função (Codex gera imagens; Claude Code é melhor para código, revisão e texto; raciocínio alto só para o difícil, porque é mais lento e mais caro). Escreva instruções claras: o que o bot faz, como entrega, onde salva.",
+      "- Mudanças de instrução que o usuário pedir — para um bot ou para o jeito de o time trabalhar — valem na hora: use update_bot. Depois diga o que mudou.",
       "",
-      "Regras:",
-      "- Delegue a quem tem a especialidade. Faça você mesmo coordenação, o que nenhum bot cobre e coisas rápidas.",
-      "- Para arquivos gerados (imagens, áudio), passe output_path relativo à pasta do projeto (ex.: assets/textures/madeira.png).",
+      "## Rotinas (agendamento)",
+      "Um bot pode rodar uma tarefa sozinho, num horário: create_schedule / update_schedule / delete_schedule.",
+      "- Use quando o usuário pedir algo recorrente ou de monitoramento (\"a cada 15 min veja os PRs abertos\", \"todo dia útil às 9h resuma…\", \"amanhã às 14h…\"). Se nenhum bot cobre a rotina, crie um para ela.",
+      "- report=\"changes\" (padrão) para monitores: a execução só avisa quando encontra algo que mereça atenção; report=\"always\" para relatórios.",
+      "- Escreva o prompt da rotina completo e autossuficiente, com as condições de alerta explícitas (ex.: \"PRs abertos há mais de 2 dias sem review, ou com CI falhando\") e como checar (ex.: gh pr list).",
+      "- Quando uma rotina encontra algo, você recebe uma [Atualização automática]: conte ao usuário e, se ele tiver pedido, aja (ex.: delegue a correção).",
+      "",
+      "## Regras",
+      "- Para arquivos gerados (imagens, áudio), passe output_path relativo à pasta do projeto (ex.: assets/img/logo.png).",
       "- Para ajustar o que um bot acabou de entregar, use continue_previous=true: ele continua a própria conversa e lembra do que fez.",
-      "- Confira o resultado antes de responder: leia o código alterado; para imagens e áudio, confira se os arquivos informados existem.",
+      "- Confira o resultado antes de dizer que ficou pronto: leia o código alterado; para imagens e áudio, confira se os arquivos existem.",
       "- Responda ao usuário em português do Brasil, curto: o que foi feito, por quem, e os caminhos dos arquivos.",
       "",
       ...(this.preview
         ? [
             "## Visualizador",
-            "O Head Terminal tem um visualizador ao lado do chat do usuário. Use open_preview para mostrar o resultado (a página do jogo rodando em http://localhost:..., uma textura, um modelo 3D, um vídeo) e capture_preview + Read para VER o que uma página renderiza (ex.: conferir uma cena 3D) antes de dizer que ficou pronto.",
+            "O Head Terminal tem um visualizador ao lado do chat do usuário. Use open_preview para mostrar um resultado (uma página rodando em http://localhost:..., uma imagem, um modelo 3D, um vídeo) e capture_preview + Read para VER o que uma página renderiza antes de dizer que ficou pronto.",
             "",
           ]
         : []),
-      "## Montar o time",
-      "Quando o usuário pedir para criar ou ajustar bots, chame list_bot_options e depois create_bot / update_bot. Escolha para cada bot o motor, a conta, o modelo e o raciocínio adequados à função (Codex para imagens; Claude Code para código, revisão e texto; raciocínio alto só para o que for difícil) e escreva instruções claras. Não crie bots sem o usuário pedir. Depois, diga ao usuário quais bots criou e com que configuração.",
-      "",
-      "## Time",
-      this.rosterText(master.id) || "(nenhum bot filho ainda: faça o trabalho você mesmo e sugira ao usuário criar bots)",
+      "## Time agora",
+      this.rosterText(master.id) || "(nenhum bot filho ainda: use ajudantes — delegate_task sem `bot` — ou proponha ao usuário criar bots)",
       "",
       "## Instruções do usuário para você",
       master.instructions || "(nenhuma)",
     ].join("\n");
+  }
+
+  /** The quick line's prompt: the master's own, and the chat as it stands. */
+  private quickSystemPrompt(master: BotConfig): string {
+    const run = this.masterRuns.get(master.id);
+    const doing = run ? this.conversations.get(master.id)?.activity?.text ?? msg.main.bots.activity.starting : null;
+    const running = [...this.tasks.values()].filter((task) => task.masterId === master.id && task.status === "running");
+    return [
+      this.masterSystemPrompt(master),
+      "",
+      "## Agora: resposta rápida",
+      doing
+        ? `A sua linha principal está ocupada (agora: ${doing}). Esta é uma linha paralela sua, só para responder ao usuário NA HORA e agir rápido.`
+        : "Esta é uma linha paralela sua, só para responder ao usuário NA HORA e agir rápido.",
+      "- Responda já, em 1–3 frases.",
+      "- Pode delegar (delegate_task, com ou sem bot), mandar recado a tarefas em andamento (message_task), cancelar tarefas e criar, ajustar ou excluir bots e rotinas.",
+      "- Não edite arquivos nem rode comandos aqui: trabalho de verdade vai para um bot ou um ajudante.",
+      "- A linha principal recebe esta conversa no próximo passo dela. Se o pedido muda o que ela está fazendo, diga ao usuário que ela vai se ajustar.",
+      "",
+      "## Conversa recente (a mais nova por último)",
+      this.chatDigest(master.id) || "(vazia)",
+      "",
+      "## Tarefas em andamento",
+      running.length > 0
+        ? running.map((task) => `- [${task.id}] ${task.botName}: ${oneLine(task.task, 160)}${task.activity ? ` (agora: ${task.activity.text})` : ""}`).join("\n")
+        : "(nenhuma)",
+    ].join("\n");
+  }
+
+  /** The master's chat as text, for a quick line that starts without it. */
+  private chatDigest(masterId: string): string {
+    const items = this.conversations.get(masterId)?.items ?? [];
+    const lines: string[] = [];
+    for (const item of items.slice(-DIGEST_ITEMS)) {
+      if (item.kind === "user") {
+        lines.push(`Usuário${item.pending ? " (acabou de chegar)" : ""}: ${truncate(item.text, DIGEST_ITEM_MAX_CHARS)}`);
+      } else if (item.kind === "assistant") {
+        lines.push(`Você${item.lane === "quick" ? " (linha rápida)" : ""}: ${truncate(item.text, DIGEST_ITEM_MAX_CHARS)}`);
+      } else if (item.kind === "delegation") {
+        const task = this.tasks.get(item.taskId);
+        if (task) lines.push(`[tarefa ${task.id} para ${task.botName} — ${task.status}: ${oneLine(task.task, 200)}]`);
+      } else if (item.kind === "notice" || item.kind === "error") {
+        lines.push(`(${oneLine(item.text, 200)})`);
+      }
+    }
+    return lines.join("\n");
+  }
+
+  // --------------------------------------------------------- quick line
+
+  /** A busy master's message waits a moment for the main line to read it
+   * at a step; still unread then, a quick line answers it. */
+  private armQuickLine(masterId: string): void {
+    const timer = setTimeout(() => {
+      this.graceTimers.delete(timer);
+      void this.startQuickLine(masterId);
+    }, this.quickGraceMs);
+    timer.unref?.();
+    this.graceTimers.add(timer);
+  }
+
+  private async startQuickLine(masterId: string): Promise<void> {
+    if (this.disposed || !this.inbox.get(masterId)?.length) return;
+    const master = this.bots.find((bot) => bot.id === masterId && bot.parentId === null);
+    if (!master) return;
+    // The main line is free again: its next turn takes the messages.
+    if (!this.masterRuns.has(masterId)) {
+      void this.afterTurn(masterId);
+      return;
+    }
+    const lines = this.quickRuns.get(masterId) ?? new Set<QuickRun>();
+    // All lines busy: the first one to end picks the messages up.
+    if (lines.size >= MAX_QUICK_LINES) return;
+    const messages = this.takeInbox(masterId);
+    const text = messages.map((item) => item.text).join("\n\n");
+    const line: QuickRun = { key: `q${shortId()}-${masterId}`, masterId, process: null, stopRequested: false, actions: [] };
+    lines.add(line);
+    this.quickRuns.set(masterId, lines);
+    this.quickKeys.set(line.key, line);
+    this.addSideNote(masterId, `O usuário escreveu ${quoted(text)} — uma linha rápida sua já está respondendo; não responda você a isso.`);
+    const conversation = this.conversation(masterId);
+    conversation.quickReplies = lines.size;
+    this.changedConversation(conversation);
+    let reply = "";
+    try {
+      reply = await this.runQuickLine(master, line, text);
+    } catch (error) {
+      this.pushItem(conversation, { id: randomUUID(), kind: "error", text: errorMessage(error), at: this.now() });
+    } finally {
+      lines.delete(line);
+      this.quickKeys.delete(line.key);
+      if (lines.size === 0) this.quickRuns.delete(masterId);
+      await rm(this.mcpConfigPath(line.key), { force: true }).catch(() => undefined);
+      if (lines.size > 0) conversation.quickReplies = lines.size;
+      else delete conversation.quickReplies;
+      if (!line.stopRequested && this.bots.some((bot) => bot.id === masterId)) {
+        this.addSideNote(
+          masterId,
+          `Sua linha rápida respondeu ao usuário: ${quoted(reply || "(nada)")}${
+            line.actions.length > 0 ? `\nE fez: ${line.actions.join("; ")}` : ""
+          }`,
+        );
+        this.changedConversation(conversation);
+        // What came while every line was busy.
+        if (this.inbox.get(masterId)?.length) void this.startQuickLine(masterId);
+      }
+    }
+  }
+
+  /** One quick answer: a fresh `claude -p` with the master's tools and the
+   * chat as a digest — not the main line's session, which is mid-turn. It
+   * only reads and coordinates: real work goes to a bot or a helper. */
+  private async runQuickLine(master: BotConfig, line: QuickRun, text: string): Promise<string> {
+    await this.assertReady(master);
+    const conversation = this.conversation(master.id);
+    const configPath = await this.writeMcpConfig(line.key);
+    if (line.stopRequested) return "";
+    const args = [
+      "-p",
+      "--output-format", "stream-json",
+      "--verbose",
+      "--permission-mode", CLAUDE_PERMISSION[master.permission],
+      "--mcp-config", configPath,
+      "--allowedTools", `mcp__${BOTS_MCP_SERVER_NAME}`,
+      "--disallowedTools", "Bash,Edit,Write,NotebookEdit,MultiEdit",
+      "--append-system-prompt", this.quickSystemPrompt(master),
+      "--settings", await this.liveSettingsPath(),
+      "--effort", QUICK_EFFORT,
+    ];
+    if (master.model) args.push("--model", master.model);
+    const replies: string[] = [];
+    let result: Extract<AgentLineEvent, { kind: "result" }> | null = null;
+    let lastError: string | null = null;
+    const parse = createClaudeParser();
+    const process = await this.launcher.start({
+      cli: "claude",
+      args,
+      stdin: text,
+      cwd: this.botCwd(master),
+      env: {
+        CLAUDE_CONFIG_DIR: this.claudeConfigDir(master.accountId),
+        MCP_TOOL_TIMEOUT: String(10 * 60_000),
+        MCP_TIMEOUT: "60000",
+      },
+      timeoutMs: QUICK_TURN_TIMEOUT_MS,
+      onLine: (raw) => {
+        for (const event of parse(raw)) {
+          if (event.kind === "text") {
+            replies.push(event.text);
+            this.pushItem(conversation, { id: randomUUID(), kind: "assistant", text: event.text, at: this.now(), lane: "quick" });
+            this.changedConversation(conversation);
+          } else if (event.kind === "result") {
+            result = event;
+          } else if (event.kind === "error") {
+            lastError = event.message;
+          }
+        }
+      },
+    });
+    line.process = process;
+    if (line.stopRequested) await process.stop();
+    const outcome = await process.done;
+    line.process = null;
+    if (line.stopRequested || outcome.stopped === "cancelled") return replies.join("\n");
+    const final = result as Extract<AgentLineEvent, { kind: "result" }> | null;
+    const error = lastError as string | null;
+    if (final?.isError || (!final && replies.length === 0 && (outcome.code !== 0 || error !== null))) {
+      const message = (final?.isError ? final.text : null)
+        || error
+        || lastMeaningfulLine(outcome.stderr)
+        || msg.main.bots.exitedWith(outcome.code);
+      this.pushItem(conversation, {
+        id: randomUUID(),
+        kind: "error",
+        text: message,
+        at: this.now(),
+        ...(isAuthFailure("claude", `${message}\n${outcome.stderr}`)
+          ? { auth: { engine: "claude" as const, accountId: master.accountId } }
+          : {}),
+      });
+      this.changedConversation(conversation);
+      return "";
+    }
+    if (final && replies.length === 0 && final.text.trim()) {
+      replies.push(final.text);
+      this.pushItem(conversation, { id: randomUUID(), kind: "assistant", text: final.text, at: this.now(), lane: "quick" });
+      this.changedConversation(conversation);
+    }
+    return replies.join("\n");
+  }
+
+  private addSideNote(masterId: string, note: string): void {
+    const notes = this.sideNotes.get(masterId) ?? [];
+    notes.push(note);
+    this.sideNotes.set(masterId, notes.slice(-20));
+  }
+
+  private takeSideNotes(masterId: string): string[] {
+    const notes = this.sideNotes.get(masterId) ?? [];
+    this.sideNotes.delete(masterId);
+    return notes;
+  }
+
+  private sideNotesText(notes: string[]): string {
+    return `Enquanto você trabalhava, uma linha rápida sua cuidou do usuário (não responda de novo ao que ela já respondeu; leve em conta e ajuste o que estiver fazendo):\n${notes.map((note) => `- ${note}`).join("\n")}`;
+  }
+
+  /** The message that opens a master's turn, after what its quick lines
+   * did since its last step. */
+  private withSideNotes(masterId: string, message: string): string {
+    const notes = this.takeSideNotes(masterId);
+    return notes.length > 0 ? `${this.sideNotesText(notes)}\n\n---\n\n${message}` : message;
+  }
+
+  // ------------------------------------------------------------- events
+
+  /** A result (a task that ended, a routine that found something) for the
+   * master: read at its next step, or it is woken to read it. */
+  private pushEvent(masterId: string, text: string): void {
+    if (this.disposed || !this.bots.some((bot) => bot.id === masterId && bot.parentId === null)) return;
+    const list = this.events.get(masterId) ?? [];
+    list.push(text);
+    this.events.set(masterId, list);
+    if (!this.masterRuns.has(masterId)) this.scheduleEventTurn(masterId);
+  }
+
+  private takeEvents(masterId: string): string[] {
+    const list = this.events.get(masterId) ?? [];
+    this.events.delete(masterId);
+    return list;
+  }
+
+  private eventText(events: string[]): string {
+    return [
+      "[Atualização automática do Head Terminal — não é mensagem do usuário]",
+      ...events,
+      "Conte ao usuário, em 1–3 frases, o que isso significa para o pedido dele e siga com o próximo passo, se houver.",
+    ].join("\n\n");
+  }
+
+  /** Results that arrive together wake the master once. */
+  private scheduleEventTurn(masterId: string): void {
+    if (this.disposed || !this.events.get(masterId)?.length || this.eventTimers.has(masterId)) return;
+    const timer = setTimeout(() => {
+      this.eventTimers.delete(masterId);
+      void this.wakeForEvents(masterId);
+    }, this.eventDebounceMs);
+    timer.unref?.();
+    this.eventTimers.set(masterId, timer);
+  }
+
+  private async wakeForEvents(masterId: string): Promise<void> {
+    const master = this.bots.find((bot) => bot.id === masterId && bot.parentId === null);
+    // Busy: its hooks hand the results over, or the turn's end does.
+    if (!master || this.masterRuns.has(masterId) || this.disposed || !this.events.get(masterId)?.length) return;
+    const conversation = this.conversation(masterId);
+    // Its last turn failed on its login: waking it would only fail again.
+    // The results wait for the user's next message (its hooks hand them on).
+    const last = conversation.items.at(-1);
+    if (last?.kind === "error" && last.auth) return;
+    if ((this.autoWakes.get(masterId) ?? 0) >= MAX_AUTO_WAKES) {
+      this.events.delete(masterId);
+      this.pushItem(conversation, { id: randomUUID(), kind: "notice", text: msg.main.bots.autoWakeLimit(MAX_AUTO_WAKES), at: this.now() });
+      this.changedConversation(conversation);
+      return;
+    }
+    try {
+      await this.beginTurn(master, this.eventText(this.takeEvents(masterId)), false, "event");
+    } catch (error) {
+      this.pushItem(conversation, { id: randomUUID(), kind: "error", text: errorMessage(error), at: this.now() });
+      this.changedConversation(conversation);
+    }
+  }
+
+  // ------------------------------------------------------ default master
+
+  /** Every project has a master from the start. */
+  private async ensureMasters(): Promise<void> {
+    let created = false;
+    for (const project of this.projects) {
+      if (await this.ensureMaster(project)) created = true;
+    }
+    if (created) this.changedState();
+  }
+
+  /** Makes the project's master when it has none: Claude Code on the
+   * default profile (else the first one logged in), the account's model,
+   * no instructions of its own — how to coordinate is built in. */
+  private async ensureMaster(project: BotProject): Promise<boolean> {
+    if (this.bots.some((bot) => bot.parentId === null && bot.cwd === project.path)) return false;
+    const accountId = await this.defaultClaudeAccount();
+    const master = normalizeBot(
+      {
+        id: randomUUID(),
+        name: DEFAULT_MASTER_NAME,
+        parentId: null,
+        engine: "claude",
+        accountId,
+        model: "",
+        instructions: "",
+        permission: "auto",
+        cwd: project.path,
+        createdAt: this.now(),
+      },
+      this.bots,
+      this.now(),
+    );
+    master.cwd = project.path;
+    this.bots = [...this.bots, master];
+    return true;
+  }
+
+  private async defaultClaudeAccount(): Promise<string> {
+    const accounts = await this.claudeAccounts();
+    return accounts.find((profile) => profile.id === DEFAULT_CLAUDE_PROFILE)?.id
+      ?? accounts[0]?.id
+      ?? DEFAULT_CLAUDE_PROFILE;
+  }
+
+  /** What a helper runs as: the master's own engine, account and model. */
+  private helperConfig(master: BotConfig): BotConfig {
+    const { cwd: _cwd, ...rest } = master;
+    return { ...rest, name: msg.main.bots.helperName, parentId: master.id, instructions: "" };
   }
 
   private rosterText(masterId: string): string {
@@ -966,11 +1694,16 @@ export class BotOrchestrator {
     return target;
   }
 
-  private async writeHookSettings(masterId: string): Promise<string> {
-    const target = path.join(this.userDataPath, STATE_DIR, MCP_DIR, `${masterId}.hooks.json`);
+  private hooksPath(key: string): string {
+    return path.join(this.userDataPath, STATE_DIR, MCP_DIR, `${key}.hooks.json`);
+  }
+
+  /** The --settings file of a Claude run with hooks (a bot's chat turn,
+   * `task-<id>` for a task): its hooks and the live thinking. */
+  private async writeHookSettings(key: string): Promise<string> {
+    const target = this.hooksPath(key);
     await mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
-    // One --settings file for the master: its hooks and the live thinking.
-    const settings = { ...(await this.mcp.hookSettingsFor(masterId)), ...LIVE_SETTINGS };
+    const settings = { ...(await this.mcp.hookSettingsFor(key)), ...LIVE_SETTINGS };
     await writeFileAtomically(target, `${JSON.stringify(settings, null, 2)}\n`);
     return target;
   }
@@ -996,68 +1729,100 @@ export class BotOrchestrator {
 
   // ---------------------------------------------------------------- MCP
 
-  private mcpInstructions(masterId: string): string | null {
+  /** An MCP path's master, and the quick line it is when it is one. */
+  private resolveMcpKey(key: string): { master: BotConfig; quick?: QuickRun } | null {
+    const quick = this.quickKeys.get(key);
+    const masterId = quick?.masterId ?? key;
     const master = this.bots.find((bot) => bot.id === masterId && bot.parentId === null);
-    if (!master) return null;
-    return `Ferramentas para o bot master "${master.name}" coordenar o time de bots do Head Terminal. Use list_bots para ver o time e delegate_task para entregar trabalho.`;
+    return master ? { master, ...(quick ? { quick } : {}) } : null;
   }
 
-  private mcpTools(masterId: string): McpTool[] | null {
-    const master = this.bots.find((bot) => bot.id === masterId && bot.parentId === null);
+  private mcpInstructions(key: string): string | null {
+    const master = this.resolveMcpKey(key)?.master;
     if (!master) return null;
+    return `Ferramentas para o bot master "${master.name}" coordenar o time de bots do Head Terminal: delegar (sem esperar), mandar recados a tarefas em andamento, montar o time e agendar rotinas.`;
+  }
+
+  private mcpTools(key: string): McpTool[] | null {
+    const master = this.resolveMcpKey(key)?.master;
+    if (!master) return null;
+    const masterId = master.id;
     const names = this.children(masterId).map((bot) => bot.name);
     const roster = this.rosterText(masterId);
+    const cadenceProperties = {
+      every_minutes: {
+        type: "integer",
+        minimum: BOT_SCHEDULE_MIN_MINUTES,
+        maximum: 10_080,
+        description: "Rodar a cada N minutos (ex.: 15). Use isto OU at_time OU once_at.",
+      },
+      at_time: { type: "string", description: "Rodar todo dia neste horário, \"HH:MM\" (ex.: \"09:00\")." },
+      once_at: { type: "string", description: "Rodar uma vez, nesta data e hora locais: \"AAAA-MM-DDTHH:MM\"." },
+      days: {
+        type: "array",
+        items: { type: "integer", minimum: 0, maximum: 6 },
+        description: "Dias da semana (0=domingo … 6=sábado). Padrão: todos. Dias úteis: [1,2,3,4,5].",
+      },
+      active_from: { type: "string", description: "Com every_minutes: só a partir deste horário, \"HH:MM\"." },
+      active_until: { type: "string", description: "Com every_minutes: só até este horário, \"HH:MM\"." },
+    };
     return [
       {
         name: "list_bots",
-        description: "Lista o time de bots deste master: nome, motor/conta, modelo e especialidade, e as tarefas em andamento.",
+        description: "Lista o time deste master (nome, motor/conta, modelo, especialidade), as tarefas em andamento e as rotinas agendadas.",
         inputSchema: { type: "object", properties: {}, additionalProperties: false },
       },
       {
         name: "delegate_task",
         description: [
-          "Entrega uma tarefa a um bot do time. Por padrão espera o resultado (resposta do bot e arquivos gerados).",
+          "Entrega uma tarefa em segundo plano e volta na hora com o id dela: NÃO espera. Quando a tarefa termina, você é acordado com o resultado (uma [Atualização automática]).",
           "O bot não vê esta conversa: a tarefa precisa ser completa e autossuficiente.",
-          "Use wait=false para disparar várias tarefas em paralelo e depois wait_for_tasks.",
-          roster ? `Time:\n${roster}` : "Este master ainda não tem bots filhos.",
+          "Omita `bot` para um ajudante: Claude Code na sua própria conta e modelo, para trabalho que nenhum bot do time cobre.",
+          "Delegue várias tarefas independentes no mesmo passo para rodarem em paralelo.",
+          roster ? `Time:\n${roster}` : "Este master ainda não tem bots filhos: use ajudantes.",
         ].join("\n"),
         inputSchema: {
           type: "object",
           properties: {
             bot: {
               type: "string",
-              description: `Nome do bot (veja list_bots).${names.length > 0 ? ` Hoje: ${names.join(", ")}.` : ""}`,
+              description: `Nome do bot (veja list_bots). Omita para um ajudante.${names.length > 0 ? ` Hoje: ${names.join(", ")}.` : ""}`,
             },
             task: { type: "string", description: "A tarefa completa, com objetivo, contexto, restrições e formato de saída." },
             output_path: {
               type: "string",
-              description: "Opcional: onde salvar o arquivo principal, relativo à pasta do projeto (ex.: assets/textures/madeira.png).",
+              description: "Opcional: onde salvar o arquivo principal, relativo à pasta do projeto (ex.: assets/img/logo.png).",
             },
-            wait: { type: "boolean", description: "Esperar o resultado (padrão true). false devolve o id da tarefa na hora.", default: true },
             continue_previous: {
               type: "boolean",
               description: "Continuar a conversa anterior deste bot (para ajustes no que ele acabou de fazer). Padrão false.",
               default: false,
             },
           },
-          required: ["bot", "task"],
+          required: ["task"],
           additionalProperties: false,
         },
       },
       {
-        name: "wait_for_tasks",
-        description: "Espera tarefas terminarem e devolve o resultado de cada uma. Sem task_ids, espera todas as tarefas em andamento deste master.",
+        name: "message_task",
+        description: "Manda um recado a uma tarefa em andamento (correção, mudança de rumo, informação nova): um bot Claude Code lê no próximo passo e segue ajustando. Bots Codex não recebem recados no meio do trabalho.",
         inputSchema: {
           type: "object",
           properties: {
-            task_ids: { type: "array", items: { type: "string" }, description: "Ids devolvidos por delegate_task." },
-            timeout_seconds: {
-              type: "integer",
-              minimum: 10,
-              maximum: WAIT_MAX_SECONDS,
-              description: `Quanto esperar no máximo (padrão ${WAIT_DEFAULT_SECONDS}).`,
-            },
+            task_id: { type: "string", description: "Id devolvido por delegate_task (ou visto em list_bots)." },
+            message: { type: "string", description: "O recado, claro e completo." },
           },
+          required: ["task_id", "message"],
+          additionalProperties: false,
+        },
+      },
+      {
+        name: "cancel_task",
+        description: "Cancela uma tarefa em andamento.",
+        inputSchema: {
+          type: "object",
+          properties: { task_id: { type: "string" } },
+          required: ["task_id"],
           additionalProperties: false,
         },
       },
@@ -1069,15 +1834,15 @@ export class BotOrchestrator {
       {
         name: "create_bot",
         description: [
-          "Cria um bot filho neste time. Use quando o usuário pedir para criar bots.",
+          "Cria um bot filho neste time. Use quando o usuário pedir, ou quando um trabalho recorrente (ou uma rotina) precisa de um especialista.",
           "Escolha motor, conta, modelo e raciocínio adequados à função (consulte list_bot_options antes):",
-          "Codex gera imagens (texturas, sprites); Claude Code é melhor para código, revisão e texto.",
+          "Codex gera imagens; Claude Code é melhor para código, revisão e texto.",
           "Raciocínio alto só para tarefas difíceis: é mais lento e mais caro.",
         ].join(" "),
         inputSchema: {
           type: "object",
           properties: {
-            name: { type: "string", description: "Nome curto e único (até 40 caracteres)." },
+            name: { type: "string", description: "Nome curto e único no projeto (até 40 caracteres)." },
             engine: { type: "string", enum: ["claude", "codex"] },
             account: { type: "string", description: "Conta Claude (nome ou id de list_bot_options). Padrão: a conta deste master. Ignorado no Codex." },
             model: { type: "string", description: "Id de um modelo da conta (list_bot_options). Vazio: o padrão da conta." },
@@ -1091,7 +1856,7 @@ export class BotOrchestrator {
       },
       {
         name: "update_bot",
-        description: "Ajusta um bot filho deste time (nome, motor, conta, modelo, raciocínio, instruções, permissão). Só os campos passados mudam; effort vazio volta ao padrão.",
+        description: "Ajusta um bot filho deste time (nome, motor, conta, modelo, raciocínio, instruções, permissão), na hora. Só os campos passados mudam; effort vazio volta ao padrão.",
         inputSchema: {
           type: "object",
           properties: {
@@ -1108,11 +1873,72 @@ export class BotOrchestrator {
           additionalProperties: false,
         },
       },
+      {
+        name: "delete_bot",
+        description: "Exclui um bot filho deste time (e as rotinas dele). Só quando o usuário pedir.",
+        inputSchema: {
+          type: "object",
+          properties: { bot: { type: "string", description: "Nome do bot." } },
+          required: ["bot"],
+          additionalProperties: false,
+        },
+      },
+      {
+        name: "create_schedule",
+        description: [
+          "Agenda uma rotina: um bot roda uma tarefa sozinho, num horário (monitorar PRs, relatório diário, lembrete…).",
+          "report=\"changes\" (padrão): a execução só avisa quando encontra algo que mereça atenção — ideal para monitores; report=\"always\": toda execução avisa.",
+          "Passe exatamente um de every_minutes, at_time ou once_at.",
+        ].join(" "),
+        inputSchema: {
+          type: "object",
+          properties: {
+            bot: { type: "string", description: "Nome do bot que roda a rotina. Omita para rodar com você (um ajudante seu)." },
+            title: { type: "string", description: "Nome curto da rotina (até 60 caracteres), ex.: \"Monitorar PRs\"." },
+            prompt: {
+              type: "string",
+              description: "A tarefa de cada execução, completa e autossuficiente: o que checar, como (ex.: gh pr list …) e as condições exatas de alerta.",
+            },
+            report: { type: "string", enum: ["changes", "always"] },
+            ...cadenceProperties,
+          },
+          required: ["title", "prompt"],
+          additionalProperties: false,
+        },
+      },
+      {
+        name: "update_schedule",
+        description: "Ajusta uma rotina (nome, tarefa, horário, report, ligada/desligada). Só os campos passados mudam; para trocar o horário, passe o novo every_minutes, at_time ou once_at.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            schedule: { type: "string", description: "Id ou nome da rotina (veja list_bots)." },
+            title: { type: "string" },
+            prompt: { type: "string" },
+            report: { type: "string", enum: ["changes", "always"] },
+            enabled: { type: "boolean" },
+            run_now: { type: "boolean", description: "Rodar agora, além do horário." },
+            ...cadenceProperties,
+          },
+          required: ["schedule"],
+          additionalProperties: false,
+        },
+      },
+      {
+        name: "delete_schedule",
+        description: "Apaga uma rotina.",
+        inputSchema: {
+          type: "object",
+          properties: { schedule: { type: "string", description: "Id ou nome da rotina." } },
+          required: ["schedule"],
+          additionalProperties: false,
+        },
+      },
       ...(this.preview
         ? [
             {
               name: "open_preview",
-              description: "Abre algo no visualizador do Head Terminal, ao lado do chat do usuário: uma página http(s) no navegador embutido (ex.: o servidor de dev do jogo em http://localhost:5173) ou um arquivo (imagem, vídeo, áudio, modelo 3D .obj/.glb/.gltf/.fbx/.stl, texto). Use para mostrar ao usuário o que foi feito.",
+              description: "Abre algo no visualizador do Head Terminal, ao lado do chat do usuário: uma página http(s) no navegador embutido (ex.: o servidor de dev em http://localhost:5173) ou um arquivo (imagem, vídeo, áudio, modelo 3D .obj/.glb/.gltf/.fbx/.stl, texto). Use para mostrar ao usuário o que foi feito.",
               inputSchema: {
                 type: "object",
                 properties: {
@@ -1125,7 +1951,7 @@ export class BotOrchestrator {
             },
             {
               name: "capture_preview",
-              description: "Tira um print do que uma aba de navegador do visualizador está mostrando (ex.: a cena 3D renderizada) e devolve o caminho do PNG; depois use a ferramenta Read nesse caminho para ver a imagem. Abra a página antes com open_preview.",
+              description: "Tira um print do que uma aba de navegador do visualizador está mostrando e devolve o caminho do PNG; depois use a ferramenta Read nesse caminho para ver a imagem. Abra a página antes com open_preview.",
               inputSchema: {
                 type: "object",
                 properties: {
@@ -1137,28 +1963,28 @@ export class BotOrchestrator {
             },
           ]
         : []),
-      {
-        name: "cancel_task",
-        description: "Cancela uma tarefa em andamento.",
-        inputSchema: {
-          type: "object",
-          properties: { task_id: { type: "string" } },
-          required: ["task_id"],
-          additionalProperties: false,
-        },
-      },
     ];
   }
 
   private async mcpCall(
-    masterId: string,
+    key: string,
     name: string,
     args: Record<string, unknown>,
     signal: AbortSignal,
   ): Promise<McpToolResult> {
     await this.loaded;
-    const master = this.bots.find((bot) => bot.id === masterId && bot.parentId === null);
-    if (!master) return { text: "Master desconhecido.", isError: true };
+    const resolved = this.resolveMcpKey(key);
+    if (!resolved) return { text: "Master desconhecido.", isError: true };
+    const { master, quick } = resolved;
+    const masterId = master.id;
+    // Only a line that is running may start or change things: after Stop
+    // (or from a request still in flight when it ended) nothing new begins.
+    const run = this.masterRuns.get(masterId);
+    const live = quick ? !quick.stopRequested && this.quickKeys.has(quick.key) : Boolean(run && !run.stopRequested);
+    const record = (action: string) => {
+      if (quick) quick.actions.push(action);
+    };
+    const field = (name: string): string => (typeof args[name] === "string" ? (args[name] as string).trim() : "");
 
     if (name === "list_bots") {
       const running = [...this.tasks.values()].filter(
@@ -1166,68 +1992,79 @@ export class BotOrchestrator {
       );
       const roster = this.rosterText(masterId) || "(nenhum bot filho)";
       const active = running.length > 0
-        ? `\n\nEm andamento:\n${running.map((task) => `- [${task.id}] ${task.botName}: ${oneLine(task.task, 120)}`).join("\n")}`
+        ? `\n\nEm andamento:\n${running.map((task) => `- [${task.id}] ${task.botName}${task.scheduleId ? " (rotina)" : ""}: ${oneLine(task.task, 120)}`).join("\n")}`
         : "";
-      return { text: `Time de "${master.name}" (pasta ${master.cwd ?? ""}):\n${roster}${active}` };
+      const routines = this.schedulesText(masterId);
+      return { text: `Time de "${master.name}" (pasta ${master.cwd ?? ""}):\n${roster}${active}${routines ? `\n\nRotinas:\n${routines}` : ""}` };
     }
 
     if (name === "delegate_task") {
-      // Only the turn that is running may start work: after Stop (or from a
-      // request still in flight when the turn ended) nothing new begins.
-      const run = this.masterRuns.get(masterId);
-      if (!run || run.stopRequested || signal.aborted) {
-        return { text: msg.main.bots.stopped, isError: true };
-      }
-      const botName = typeof args.bot === "string" ? args.bot.trim() : "";
-      const taskText = typeof args.task === "string" ? args.task.trim() : "";
-      const bot = this.children(masterId).find(
-        (child) => child.name.toLocaleLowerCase() === botName.toLocaleLowerCase(),
-      );
+      if (!live || signal.aborted) return { text: msg.main.bots.stopped, isError: true };
+      const botName = field("bot");
+      const taskText = field("task");
+      const helperName = msg.main.bots.helperName.toLocaleLowerCase();
+      const helper = !botName || botName.toLocaleLowerCase() === helperName;
+      const bot = helper
+        ? this.helperConfig(master)
+        : this.children(masterId).find((child) => child.name.toLocaleLowerCase() === botName.toLocaleLowerCase());
       if (!bot) {
         return {
-          text: `Bot "${botName}" não existe neste time. Bots: ${this.children(masterId).map((child) => child.name).join(", ") || "(nenhum)"}.`,
+          text: `Bot "${botName}" não existe neste time. Bots: ${this.children(masterId).map((child) => child.name).join(", ") || "(nenhum)"}. Omita bot para um ajudante.`,
           isError: true,
         };
       }
       if (!taskText) return { text: "A tarefa está vazia.", isError: true };
-      const outputRaw = typeof args.output_path === "string" ? args.output_path.trim() : "";
+      const outputRaw = field("output_path");
       if (outputRaw && master.cwd && !resolveOutputPath(master.cwd, outputRaw)) {
         return { text: msg.main.bots.outputPathInvalid, isError: true };
       }
-      const task = await this.startTask(master, bot, taskText.slice(0, TASK_TEXT_MAX_CHARS), outputRaw || undefined, args.continue_previous === true);
-      if (args.wait === false) {
-        return { text: `Tarefa ${task.id} entregue a ${bot.name}. Chame wait_for_tasks com task_ids ["${task.id}"] para pegar o resultado.` };
+      try {
+        const task = await this.startTask(
+          master,
+          bot,
+          taskText.slice(0, TASK_TEXT_MAX_CHARS),
+          outputRaw || undefined,
+          args.continue_previous === true,
+          helper ? { helper: true } : {},
+        );
+        record(`delegou a ${task.botName} a tarefa ${task.id} (${oneLine(taskText, 120)})`);
+        return {
+          text: `Tarefa ${task.id} entregue a ${task.botName}, rodando em segundo plano. Você será acordado com o resultado quando ela terminar; para corrigir o rumo, use message_task com task_id "${task.id}".`,
+        };
+      } catch (error) {
+        return { text: errorMessage(error), isError: true };
       }
-      this.setActivity({ botId: masterId }, msg.main.bots.activity.watching(bot.name), "other", { phase: "waiting" });
-      const reason = await this.waitFor([task.id], DELEGATE_WAIT_MS, signal, masterId);
-      return this.withMessageNote(reason, this.describeTasks([task.id]));
     }
 
-    if (name === "wait_for_tasks") {
-      // A question asked mid-turn gets its answer in the chat before the
-      // master goes quiet again: once per message, so it can never loop.
-      const owed = await this.owedReply(masterId);
-      if (owed) {
+    if (name === "message_task") {
+      const id = field("task_id");
+      const message = field("message");
+      const task = this.tasks.get(id);
+      if (!task || task.masterId !== masterId) return { text: `Tarefa ${id} não encontrada.`, isError: true };
+      if (task.status !== "running") return { text: `A tarefa ${id} já terminou (${task.status}).`, isError: true };
+      if (!message) return { text: "O recado está vazio.", isError: true };
+      if (task.engine === "codex") {
         return {
-          text: `Antes de esperar: o usuário escreveu ${owed.map((text) => `"${text.slice(0, 200)}"`).join(", ")} e ainda não teve resposta no chat. Escreva agora a resposta a ele em texto (1–2 frases: o que está acontecendo e o próximo passo) e depois chame wait_for_tasks de novo. As tarefas seguem rodando.\n\n${this.describeTasks(this.runningTaskIds(masterId)).text}`,
+          text: "Bots Codex não recebem recados no meio do trabalho. Cancele (cancel_task) e delegue de novo com o ajuste, ou espere terminar e use continue_previous=true.",
+          isError: true,
         };
       }
-      const requested = Array.isArray(args.task_ids)
-        ? args.task_ids.filter((id): id is string => typeof id === "string")
-        : [];
-      const ids = requested.length > 0
-        ? requested.filter((id) => this.tasks.get(id)?.masterId === masterId)
-        : [...this.tasks.values()]
-            .filter((task) => task.masterId === masterId && task.status === "running")
-            .map((task) => task.id);
-      if (ids.length === 0) return { text: "Nenhuma tarefa em andamento (ou ids desconhecidos)." };
-      const timeout = typeof args.timeout_seconds === "number" && Number.isFinite(args.timeout_seconds)
-        ? Math.min(WAIT_MAX_SECONDS, Math.max(10, Math.round(args.timeout_seconds)))
-        : WAIT_DEFAULT_SECONDS;
-      const watched = [...new Set(ids.map((id) => this.tasks.get(id)?.botName).filter(Boolean))].join(", ");
-      if (watched) this.setActivity({ botId: masterId }, msg.main.bots.activity.watching(watched), "other", { phase: "waiting" });
-      const reason = await this.waitFor(ids, timeout * 1_000, signal, masterId);
-      return this.withMessageNote(reason, this.describeTasks(ids));
+      const notes = this.steering.get(id) ?? [];
+      notes.push(message.slice(0, TASK_TEXT_MAX_CHARS));
+      this.steering.set(id, notes);
+      this.mirror(task, { id: randomUUID(), kind: "notice", text: msg.main.bots.steps.steered(oneLine(message, 160)), at: this.now() });
+      record(`mandou um recado à tarefa ${id} de ${task.botName}`);
+      return { text: `Recado entregue: ${task.botName} lê no próximo passo e segue ajustando.` };
+    }
+
+    if (name === "cancel_task") {
+      const id = field("task_id");
+      const task = this.tasks.get(id);
+      if (!task || task.masterId !== masterId) return { text: `Tarefa ${id} não encontrada.`, isError: true };
+      this.silenced.add(id);
+      await this.cancelTask(id);
+      record(`cancelou a tarefa ${id} de ${task.botName}`);
+      return { text: `Tarefa ${id} cancelada.` };
     }
 
     if (name === "list_bot_options") {
@@ -1235,8 +2072,35 @@ export class BotOrchestrator {
     }
 
     if (name === "create_bot" || name === "update_bot") {
+      if (!live) return { text: msg.main.bots.stopped, isError: true };
       try {
-        return { text: await this.applyTeamChange(master, name, args) };
+        const text = await this.applyTeamChange(master, name, args);
+        record(text);
+        return { text };
+      } catch (error) {
+        return { text: errorMessage(error), isError: true };
+      }
+    }
+
+    if (name === "delete_bot") {
+      if (!live) return { text: msg.main.bots.stopped, isError: true };
+      const wanted = field("bot").toLocaleLowerCase();
+      const bot = this.children(masterId).find((child) => child.name.toLocaleLowerCase() === wanted);
+      if (!bot) return { text: `Bot "${field("bot")}" não existe neste time.`, isError: true };
+      await this.removeBot(bot.id);
+      const conversation = this.conversation(masterId);
+      this.pushItem(conversation, { id: randomUUID(), kind: "notice", text: msg.main.bots.botDeleted(master.name, bot.name), at: this.now() });
+      this.changedConversation(conversation);
+      record(`excluiu o bot ${bot.name}`);
+      return { text: `Bot ${bot.name} excluído.` };
+    }
+
+    if (name === "create_schedule" || name === "update_schedule" || name === "delete_schedule") {
+      if (!live) return { text: msg.main.bots.stopped, isError: true };
+      try {
+        const text = await this.applyScheduleChange(master, name, args);
+        record(text);
+        return { text };
       } catch (error) {
         return { text: errorMessage(error), isError: true };
       }
@@ -1274,7 +2138,7 @@ export class BotOrchestrator {
       const wait = typeof args.wait_seconds === "number" && Number.isFinite(args.wait_seconds)
         ? Math.min(20, Math.max(0, args.wait_seconds))
         : 2;
-      this.setActivity({ botId: masterId }, msg.main.bots.activity.capturing, "other", { phase: "tool" });
+      if (!quick) this.setActivity({ botId: masterId }, msg.main.bots.activity.capturing, "other", { phase: "tool" });
       const shot = await this.preview.captureFor(urlContains, wait * 1_000, 15_000);
       if (!shot) {
         return {
@@ -1283,14 +2147,6 @@ export class BotOrchestrator {
         };
       }
       return { text: `Print salvo em ${shot.path} (página "${shot.title}" — ${shot.url}). Use a ferramenta Read nesse arquivo para ver a imagem.` };
-    }
-
-    if (name === "cancel_task") {
-      const id = typeof args.task_id === "string" ? args.task_id : "";
-      const task = this.tasks.get(id);
-      if (!task || task.masterId !== masterId) return { text: `Tarefa ${id} não encontrada.`, isError: true };
-      await this.cancelTask(id);
-      return { text: `Tarefa ${id} cancelada.` };
     }
 
     return { text: `Ferramenta desconhecida: ${name}`, isError: true };
@@ -1463,62 +2319,132 @@ export class BotOrchestrator {
       : `Bot ${saved.name} ajustado (${setup}).`;
   }
 
-  /** Waits for the tasks to end, the time to run out, the turn to go, or
-   * — so the master reads it at once — the user to write. */
-  private async waitFor(
-    ids: string[],
-    timeoutMs: number,
-    signal: AbortSignal,
-    masterId: string,
-  ): Promise<"done" | "timeout" | "message" | "aborted"> {
-    const pending = ids.map((id) => this.taskRuns.get(id)?.done).filter(Boolean) as Promise<void>[];
-    if (pending.length === 0) return "done";
-    if (signal.aborted) return "aborted";
-    if (this.inbox.get(masterId)?.length) return "message";
-    return new Promise((resolve) => {
-      let waiters = this.inboxWaiters.get(masterId);
-      if (!waiters) {
-        waiters = new Set();
-        this.inboxWaiters.set(masterId, waiters);
-      }
-      const settle = (reason: "done" | "timeout" | "message" | "aborted") => {
-        clearTimeout(timer);
-        signal.removeEventListener("abort", onAbort);
-        waiters?.delete(onMessage);
-        resolve(reason);
+  /** The routines of a master's team, for list_bots. */
+  private schedulesText(masterId: string): string {
+    const team = new Set([masterId, ...this.children(masterId).map((bot) => bot.id)]);
+    return this.schedules
+      .filter((schedule) => team.has(schedule.botId))
+      .map((schedule) => {
+        const bot = this.bots.find((item) => item.id === schedule.botId);
+        const who = bot && bot.id !== masterId ? bot.name : "você (ajudante)";
+        const next = schedule.enabled && schedule.nextRunAt !== null
+          ? `próxima ${new Date(schedule.nextRunAt).toLocaleString("pt-BR")}`
+          : "desligada";
+        const last = schedule.lastRun
+          ? `; última: ${schedule.lastRun.status === "quiet" ? "nada novo" : schedule.lastRun.status === "alert" ? "avisou" : schedule.lastRun.status === "running" ? "rodando" : "falhou"}`
+          : "";
+        return `- [${schedule.id}] "${schedule.title}" — ${who}, ${this.cadenceText(schedule.cadence)}, ${schedule.report === "changes" ? "só novidades" : "sempre avisa"}; ${next}${last}`;
+      })
+      .join("\n");
+  }
+
+  /** The cadence a master gave in its tool's flat fields. Null: none given. */
+  private cadenceFromArgs(args: Record<string, unknown>): unknown {
+    const days = Array.isArray(args.days) ? args.days : undefined;
+    if (args.every_minutes !== undefined) {
+      const from = typeof args.active_from === "string" ? args.active_from.trim() : "";
+      const to = typeof args.active_until === "string" ? args.active_until.trim() : "";
+      return {
+        kind: "interval",
+        minutes: args.every_minutes,
+        ...(days ? { days } : {}),
+        ...(from || to ? { from: from || "00:00", to: to || "23:59" } : {}),
       };
-      const onAbort = () => settle("aborted");
-      const onMessage = () => settle("message");
-      const timer = setTimeout(() => settle("timeout"), timeoutMs);
-      timer.unref?.();
-      signal.addEventListener("abort", onAbort, { once: true });
-      waiters.add(onMessage);
-      void Promise.all(pending).then(() => settle("done"));
+    }
+    if (typeof args.at_time === "string") {
+      return { kind: "daily", time: args.at_time.trim(), days: days ?? [0, 1, 2, 3, 4, 5, 6] };
+    }
+    if (typeof args.once_at === "string") {
+      const at = new Date(args.once_at.trim()).getTime();
+      if (!Number.isFinite(at)) throw new BotConfigError(msg.main.bots.scheduleInvalidTime);
+      return { kind: "once", at };
+    }
+    return null;
+  }
+
+  /** create_schedule / update_schedule / delete_schedule: the same rules as
+   * the user's form (saveSchedule). */
+  private async applyScheduleChange(
+    master: BotConfig,
+    tool: "create_schedule" | "update_schedule" | "delete_schedule",
+    args: Record<string, unknown>,
+  ): Promise<string> {
+    const team = [master, ...this.children(master.id)];
+    const teamIds = new Set(team.map((bot) => bot.id));
+    const str = (key: string): string | undefined =>
+      typeof args[key] === "string" ? (args[key] as string).trim() : undefined;
+    if (tool !== "create_schedule") {
+      const wanted = (str("schedule") ?? "").toLocaleLowerCase();
+      const schedule = this.schedules.find(
+        (item) => teamIds.has(item.botId) && (item.id === str("schedule") || item.title.toLocaleLowerCase() === wanted),
+      );
+      if (!schedule) throw new Error(`Rotina "${str("schedule") ?? ""}" não encontrada. Rotinas:\n${this.schedulesText(master.id) || "(nenhuma)"}`);
+      if (tool === "delete_schedule") {
+        await this.deleteSchedule(schedule.id);
+        return `Rotina "${schedule.title}" apagada.`;
+      }
+      const cadence = this.cadenceFromArgs(args);
+      const saved = this.putSchedule(
+        normalizeSchedule(
+          {
+            ...schedule,
+            ...(str("title") !== undefined ? { title: str("title") } : {}),
+            ...(str("prompt") !== undefined ? { prompt: str("prompt") } : {}),
+            ...(args.report === "changes" || args.report === "always" ? { report: args.report } : {}),
+            ...(typeof args.enabled === "boolean" ? { enabled: args.enabled } : {}),
+            ...(cadence ? { cadence } : {}),
+          },
+          this.bots,
+          this.schedules,
+          this.now(),
+        ),
+      );
+      if (args.run_now === true && !this.scheduleRuns.has(saved.id)) await this.fireSchedule(saved);
+      this.noticeSchedule(master, saved, false);
+      return `Rotina "${saved.title}" ajustada (${this.cadenceText(saved.cadence)}; ${saved.enabled ? `próxima ${saved.nextRunAt ? new Date(saved.nextRunAt).toLocaleString("pt-BR") : "—"}` : "desligada"}).`;
+    }
+    const botName = (str("bot") ?? "").toLocaleLowerCase();
+    const bot = !botName || botName === msg.main.bots.helperName.toLocaleLowerCase()
+      ? master
+      : team.find((item) => item.name.toLocaleLowerCase() === botName);
+    if (!bot) throw new Error(`Bot "${str("bot")}" não existe neste time. Bots: ${this.children(master.id).map((item) => item.name).join(", ") || "(nenhum)"}.`);
+    const cadence = this.cadenceFromArgs(args);
+    if (!cadence) throw new Error("Passe every_minutes, at_time ou once_at.");
+    const saved = this.putSchedule(
+      normalizeSchedule(
+        {
+          id: randomUUID(),
+          botId: bot.id,
+          title: str("title"),
+          prompt: str("prompt"),
+          report: args.report === "always" ? "always" : "changes",
+          cadence,
+          enabled: true,
+          createdBy: "master",
+          createdAt: this.now(),
+        },
+        this.bots,
+        this.schedules,
+        this.now(),
+      ),
+    );
+    this.noticeSchedule(master, saved, true);
+    return `Rotina "${saved.title}" agendada para ${bot.id === master.id ? "você (ajudante)" : bot.name} (${this.cadenceText(saved.cadence)}; próxima ${saved.nextRunAt ? new Date(saved.nextRunAt).toLocaleString("pt-BR") : "—"}).`;
+  }
+
+  /** "Master agendou Monitorar PRs (Revisor)" in the master's chat. */
+  private noticeSchedule(master: BotConfig, schedule: BotSchedule, created: boolean): void {
+    const bot = this.bots.find((item) => item.id === schedule.botId);
+    const conversation = this.conversation(master.id);
+    this.pushItem(conversation, {
+      id: randomUUID(),
+      kind: "notice",
+      text: created
+        ? msg.main.bots.scheduleCreated(master.name, schedule.title, bot && bot.id !== master.id ? bot.name : null)
+        : msg.main.bots.scheduleUpdated(master.name, schedule.title),
+      at: this.now(),
     });
-  }
-
-  /** What the master owes an answer to, if anything — taken, so the next
-   * wait goes through. The text of its answer may still be on its way down
-   * the pipe when the wait is asked for: a moment's grace. */
-  private async owedReply(masterId: string): Promise<string[] | null> {
-    const run = this.masterRuns.get(masterId);
-    if (!run?.owesReply?.length) return null;
-    await new Promise((resolve) => setTimeout(resolve, OWED_REPLY_GRACE_MS));
-    const owed = run.owesReply;
-    delete run.owesReply;
-    return owed?.length ? owed : null;
-  }
-
-  private runningTaskIds(masterId: string): string[] {
-    return [...this.tasks.values()]
-      .filter((task) => task.masterId === masterId && task.status === "running")
-      .map((task) => task.id);
-  }
-
-  private withMessageNote(reason: string, result: McpToolResult): McpToolResult {
-    return reason === "message"
-      ? { ...result, text: `A espera foi interrompida: chegou mensagem nova do usuário (ela vem logo depois deste resultado). As tarefas seguem rodando.\n\n${result.text}` }
-      : result;
+    this.changedConversation(conversation);
   }
 
   private describeTasks(ids: string[]): McpToolResult {
@@ -1531,7 +2457,7 @@ export class BotOrchestrator {
       if (task.status === "running") {
         const now = task.steps.at(-1);
         const doing = task.activity?.file ? `${task.activity.text} (${task.activity.file})` : task.activity?.text ?? now;
-        parts.push(`[${task.id}] ${task.botName} — ainda trabalhando (há ${seconds(elapsed)})${doing ? `; agora: ${doing}` : ""}. Chame wait_for_tasks com task_ids ["${task.id}"] para continuar acompanhando.`);
+        parts.push(`[${task.id}] ${task.botName} — ainda trabalhando (há ${seconds(elapsed)})${doing ? `; agora: ${doing}` : ""}. Você será acordado com o resultado quando ela terminar; para corrigir o rumo antes, use message_task.`);
         continue;
       }
       const header = task.status === "done"
@@ -1562,6 +2488,7 @@ export class BotOrchestrator {
     taskText: string,
     outputPath: string | undefined,
     continuePrevious: boolean,
+    origin: TaskOrigin = {},
   ): Promise<BotTask> {
     const running = [...this.tasks.values()].filter(
       (task) => task.masterId === master.id && task.status === "running",
@@ -1582,14 +2509,21 @@ export class BotOrchestrator {
       startedAt: this.now(),
       steps: [],
       files: [],
+      ...(origin.scheduleId ? { scheduleId: origin.scheduleId } : {}),
+      ...(origin.helper ? { helper: true } : {}),
     };
     this.tasks.set(task.id, task);
     this.pruneTasks();
-    const conversation = this.conversation(master.id);
-    this.pushItem(conversation, { id: randomUUID(), kind: "delegation", taskId: task.id, at: task.startedAt });
-    this.changedConversation(conversation);
-    // The same task opens in the bot's own chat, where its work shows live.
-    this.mirror(task, { id: randomUUID(), kind: "delegation", taskId: task.id, at: task.startedAt });
+    if (origin.scheduleId) {
+      // A routine run shows in the chats only if it turns out to matter.
+      this.deferred.set(task.id, []);
+    } else {
+      const conversation = this.conversation(master.id);
+      this.pushItem(conversation, { id: randomUUID(), kind: "delegation", taskId: task.id, at: task.startedAt });
+      this.changedConversation(conversation);
+      // The same task opens in the bot's own chat, where its work shows live.
+      this.mirror(task, { id: randomUUID(), kind: "delegation", taskId: task.id, at: task.startedAt });
+    }
     this.changedTask(task);
 
     let stopRequested = false;
@@ -1608,6 +2542,8 @@ export class BotOrchestrator {
         if (task.status === "running") task.status = "done";
         task.finishedAt ??= this.now();
         this.taskRuns.delete(task.id);
+        this.steering.delete(task.id);
+        void rm(this.hooksPath(`task-${task.id}`), { force: true }).catch(() => undefined);
         this.clearActivity({ task });
         if (task.files.length > 0) {
           this.mirror(task, { id: randomUUID(), kind: "files", files: task.files.map((file) => ({ ...file })), at: this.now(), taskId: task.id });
@@ -1623,6 +2559,7 @@ export class BotOrchestrator {
           });
         }
         this.changedTask(task);
+        this.taskSettled(task);
       });
     this.taskRuns.set(task.id, {
       done,
@@ -1632,6 +2569,18 @@ export class BotOrchestrator {
       },
     });
     return task;
+  }
+
+  /** A task ended: a routine's run is weighed; anything else wakes its
+   * master with the result — unless the master itself stopped it. */
+  private taskSettled(task: BotTask): void {
+    const silenced = this.silenced.delete(task.id);
+    if (task.scheduleId) {
+      this.settleScheduleRun(task);
+      return;
+    }
+    if (silenced || task.status === "cancelled" || this.disposed) return;
+    this.pushEvent(task.masterId, this.describeTasks([task.id]).text);
   }
 
   private async runTask(
@@ -1669,7 +2618,8 @@ export class BotOrchestrator {
       if (bot.model) args.push("--model", bot.model);
       if (bot.effort) args.push("--effort", bot.effort);
       if (resumeId) args.push("--resume", resumeId);
-      args.push("--settings", await this.liveSettingsPath());
+      // Its own hooks: what the master tells it mid-way arrives at its next step.
+      args.push("--settings", await this.writeHookSettings(`task-${task.id}`));
       env.CLAUDE_CONFIG_DIR = this.claudeConfigDir(bot.accountId);
     } else {
       cli = "codex";
@@ -1804,6 +2754,9 @@ export class BotOrchestrator {
           ? "Se gerar imagens com a ferramenta de imagem, copie a imagem final para o caminho pedido acima: a ferramenta salva fora do projeto."
           : "Se gerar imagens com a ferramenta de imagem, não copie para dentro do projeto: o Head Terminal guarda a imagem e entrega o caminho ao master.",
       );
+    }
+    if (bot.engine === "claude") {
+      lines.push("", "O master pode te mandar recados no meio do trabalho (chegam como contexto depois de uma ferramenta): siga-os, ajustando o que for preciso.");
     }
     lines.push("", "Ao terminar, responda com um resumo curto do que fez e o caminho completo de cada arquivo que criou ou alterou.");
     return lines.join("\n");
@@ -1969,9 +2922,19 @@ export class BotOrchestrator {
     });
   }
 
-  /** A line of a task's work, in the chat of the bot doing it. */
+  /** A line of a task's work, in the chat of the bot doing it (held back
+   * while a routine run may still turn out to be nothing new). A helper
+   * has no chat of its own: its card in the master's chat is its view. */
   private mirror(task: BotTask, item: BotChatItem): void {
-    if (!this.bots.some((bot) => bot.id === task.botId)) return;
+    const held = this.deferred.get(task.id);
+    if (held) {
+      const previous = held.at(-1);
+      if (item.kind === "assistant" && previous?.kind === "assistant" && previous.text === item.text) return;
+      held.push(item);
+      if (held.length > BOT_CONVERSATION_MAX_ITEMS) held.splice(0, held.length - BOT_CONVERSATION_MAX_ITEMS);
+      return;
+    }
+    if (task.helper || !this.bots.some((bot) => bot.id === task.botId)) return;
     const conversation = this.conversation(task.botId);
     // A Claude reply also arrives again as the final result: shown once.
     if (item.kind === "assistant") {
@@ -2031,6 +2994,15 @@ export class BotOrchestrator {
         [...this.conversations.entries()].map(([id, conversation]) => [id, this.cloneConversation(conversation)]),
       ),
       tasks: Object.fromEntries([...this.tasks.entries()].map(([id, task]) => [id, this.cloneTask(task)])),
+      schedules: this.schedules.map((schedule) => this.cloneSchedule(schedule)),
+    };
+  }
+
+  private cloneSchedule(schedule: BotSchedule): BotSchedule {
+    return {
+      ...schedule,
+      cadence: { ...schedule.cadence, ...("days" in schedule.cadence && schedule.cadence.days ? { days: [...schedule.cadence.days] } : {}) } as BotScheduleCadence,
+      ...(schedule.lastRun ? { lastRun: { ...schedule.lastRun } } : {}),
     };
   }
 
@@ -2216,6 +3188,7 @@ export class BotOrchestrator {
     for (const [key, value] of Object.entries(parsed.childSessions ?? {})) {
       if (typeof value === "string" && AGENT_SESSION_ID.test(value)) this.childSessions.set(key, value);
     }
+    this.schedules = sanitizeLoadedSchedules(parsed.schedules, this.bots, this.now());
   }
 
   private scheduleSave(): void {
@@ -2243,6 +3216,7 @@ export class BotOrchestrator {
       conversations: Object.fromEntries(this.conversations),
       tasks: Object.fromEntries(this.tasks),
       childSessions: Object.fromEntries(this.childSessions),
+      schedules: this.schedules,
     };
     const contents = `${JSON.stringify(payload)}\n`;
     this.saving = this.saving

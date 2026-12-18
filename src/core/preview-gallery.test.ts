@@ -22,6 +22,7 @@ function bot(id: string, name: string, parentId: string | null, cwd?: string): B
 }
 
 const STATE: BotsState = {
+  schedules: [],
   projects: [
     { path: GAME, name: "chest", addedAt: 2 },
     { path: SITE, name: "site", addedAt: 1 },

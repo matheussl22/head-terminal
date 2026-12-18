@@ -44,6 +44,7 @@ const TEAM: BotsState = {
     },
   },
   tasks: {},
+  schedules: [],
 };
 
 function task(id: string, botId: string, masterId: string, files: string[], extra: Partial<BotTask> = {}): BotTask {

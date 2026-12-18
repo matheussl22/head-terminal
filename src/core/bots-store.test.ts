@@ -26,6 +26,7 @@ import {
   selectChildren,
   selectProjectMasters,
   selectProjectTeam,
+  setBotsAlertListener,
   settleView,
   useBotsStore,
 } from "./bots-store";
@@ -88,6 +89,7 @@ function stateWith(extra: Partial<BotsState> = {}): BotsState {
     ],
     conversations: {},
     tasks: {},
+    schedules: [],
     ...extra,
   };
 }
@@ -336,6 +338,12 @@ describe("bot selectors", () => {
     expect(countWorkingBots(state)).toBe(3);
     expect(countWorkingBots(null)).toBe(0);
   });
+
+  it("counts a master writing a quick answer as working", () => {
+    const state = stateWith({ conversations: { m1: conversation("m1", { quickReplies: 1 }) } });
+    expect(isBotWorking(state, state.bots[0])).toBe(true);
+    expect(countWorkingBots(state)).toBe(1);
+  });
 });
 
 describe("reconcileSelection", () => {
@@ -434,6 +442,9 @@ describe("useBotsStore", () => {
       stop: vi.fn(),
       newConversation: vi.fn(),
       cancelTask: vi.fn(),
+      saveSchedule: vi.fn(),
+      deleteSchedule: vi.fn(),
+      runScheduleNow: vi.fn(),
       getAccounts: vi.fn(async () => ({
         codex: { available: true, email: "me@x.com", plan: "plus" },
       })),
@@ -618,5 +629,57 @@ describe("useBotsStore", () => {
 
     expect(useBotsStore.getState().draft).toBeNull();
     expect(useBotsStore.getState().selectedBotId).toBe("m1");
+  });
+
+  it("tells a routine's alert to the listener, without touching the state", async () => {
+    const alerts: unknown[] = [];
+    setBotsAlertListener((event) => alerts.push(event));
+    await loaded();
+    const before = useBotsStore.getState().state;
+    listener?.({ type: "alert", botId: "c1", scheduleId: "s1", title: "PRs", text: "PR #12 com CI falhando" });
+    expect(alerts).toEqual([
+      { type: "alert", botId: "c1", scheduleId: "s1", title: "PRs", text: "PR #12 com CI falhando" },
+    ]);
+    expect(useBotsStore.getState().state).toBe(before);
+    setBotsAlertListener(null);
+  });
+
+  it("saves, runs and deletes routines through main, applying what it answers", async () => {
+    await loaded();
+    const routine = {
+      id: "s1",
+      botId: "c1",
+      title: "PRs",
+      prompt: "veja",
+      cadence: { kind: "interval" as const, minutes: 30 },
+      report: "changes" as const,
+      enabled: true,
+      createdAt: 1,
+      nextRunAt: null,
+    };
+    api.saveSchedule.mockResolvedValue(stateWith({ schedules: [routine] }));
+    await useBotsStore.getState().saveSchedule(routine);
+    expect(api.saveSchedule).toHaveBeenCalledWith(routine);
+    expect(useBotsStore.getState().state?.schedules).toEqual([routine]);
+
+    api.runScheduleNow.mockResolvedValue(stateWith({ schedules: [routine] }));
+    await useBotsStore.getState().runScheduleNow("s1");
+    expect(api.runScheduleNow).toHaveBeenCalledWith("s1");
+
+    api.deleteSchedule.mockResolvedValue(stateWith());
+    await useBotsStore.getState().deleteSchedule("s1");
+    expect(useBotsStore.getState().state?.schedules).toEqual([]);
+
+    api.saveSchedule.mockRejectedValue(
+      new Error("Error invoking remote method 'bots:save-schedule': Error: Dê um nome à rotina."),
+    );
+    await expect(useBotsStore.getState().saveSchedule(routine)).rejects.toThrow("Dê um nome à rotina.");
+  });
+
+  it("puts a bot on screen from a notification: its project, then its chat", async () => {
+    await loaded();
+    useBotsStore.getState().selectProject(GAME);
+    useBotsStore.getState().revealBot("c3");
+    expect(useBotsStore.getState()).toMatchObject({ activeProjectPath: SITE, selectedBotId: "c3" });
   });
 });

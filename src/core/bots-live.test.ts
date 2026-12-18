@@ -31,7 +31,7 @@ function stateWith(
   conversations: Record<string, BotConversation> = {},
   tasks: Record<string, BotTask> = {},
 ): BotsState {
-  return { projects: [], bots: [], conversations, tasks };
+  return { projects: [], bots: [], conversations, tasks, schedules: [] };
 }
 
 describe("liveWorkOf", () => {
