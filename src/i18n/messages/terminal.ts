@@ -65,6 +65,13 @@ const ptBR = {
     closeHint: (shortcut: string) => `Fechar terminal (${shortcut})`,
     closeAria: (pane: string) => `Fechar ${pane}`,
   },
+  drag: {
+    left: "Colocar à esquerda",
+    right: "Colocar à direita",
+    top: "Colocar em cima",
+    bottom: "Colocar embaixo",
+    swap: "Trocar de lugar",
+  },
   menu: {
     more: "Mais ações",
     moreActions: (pane: string) => `Mais ações de ${pane}`,
@@ -206,6 +213,13 @@ const en: typeof ptBR = {
     minimizeAria: (pane) => `Minimize ${pane}`,
     closeHint: (shortcut) => `Close terminal (${shortcut})`,
     closeAria: (pane) => `Close ${pane}`,
+  },
+  drag: {
+    left: "Place on the left",
+    right: "Place on the right",
+    top: "Place on top",
+    bottom: "Place below",
+    swap: "Swap places",
   },
   menu: {
     more: "More actions",

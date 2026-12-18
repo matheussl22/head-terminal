@@ -15,10 +15,14 @@ import {
   findPaneNode,
   isLayoutEqualized,
   mapPaneNodes,
+  movePaneInLayout,
+  paneDropPreviewRect,
+  paneDropZoneAt,
   resolvePaneCwd,
   setPaneCwdInLayout,
   splitPaneInLayout,
   splitRatioBounds,
+  swapPanesInLayout,
   updateSplitRatioInLayout,
 } from "./session-layout";
 
@@ -384,5 +388,102 @@ describe("divider bounds", () => {
   it("lets a drag reach ratios below the old 15% floor", () => {
     expect(updateSplitRatioInLayout(row, [], 0.1)).toMatchObject({ ratio: 0.1 });
     expect(updateSplitRatioInLayout(row, [], 0)).toMatchObject({ ratio: 0.02 });
+  });
+});
+
+describe("moving a pane by dragging it", () => {
+  const pane = (paneId: string, cwd?: string): LayoutNode => ({
+    kind: "pane",
+    paneId,
+    ...(cwd ? { cwd } : {}),
+  });
+  // a on top, b below.
+  const stacked: LayoutNode = {
+    kind: "split",
+    direction: "vertical",
+    ratio: 0.5,
+    first: pane("a"),
+    second: pane("b", "/repo/b"),
+  };
+
+  it("moves the bottom pane to the right of the top one", () => {
+    const moved = movePaneInLayout(stacked, "b", "a", "right");
+
+    expect(moved).toEqual({
+      kind: "split",
+      direction: "horizontal",
+      ratio: 0.5,
+      first: pane("a"),
+      second: pane("b", "/repo/b"),
+    });
+    expect(collectPaneRects(moved).map(({ paneId, left, top }) => [paneId, left, top])).toEqual([
+      ["a", 0, 0],
+      ["b", 50, 0],
+    ]);
+  });
+
+  it("puts the pane first when it lands on the left or top side", () => {
+    expect(movePaneInLayout(stacked, "b", "a", "left")).toMatchObject({
+      direction: "horizontal",
+      first: { paneId: "b" },
+      second: { paneId: "a" },
+    });
+    expect(movePaneInLayout(stacked, "b", "a", "top")).toMatchObject({
+      direction: "vertical",
+      first: { paneId: "b" },
+      second: { paneId: "a" },
+    });
+  });
+
+  it("gives the moved pane's old room to its sibling and splits only the target", () => {
+    // a | (b over c): c goes below a, b takes the whole right column.
+    const layout: LayoutNode = {
+      kind: "split",
+      direction: "horizontal",
+      ratio: 0.4,
+      first: pane("a"),
+      second: { kind: "split", direction: "vertical", ratio: 0.5, first: pane("b"), second: pane("c") },
+    };
+
+    expect(movePaneInLayout(layout, "c", "a", "bottom")).toEqual({
+      kind: "split",
+      direction: "horizontal",
+      ratio: 0.4,
+      first: { kind: "split", direction: "vertical", ratio: 0.5, first: pane("a"), second: pane("c") },
+      second: pane("b"),
+    });
+  });
+
+  it("swaps two panes in the middle and keeps the splits and ratios", () => {
+    const layout: LayoutNode = { ...stacked, ratio: 0.3 };
+
+    expect(movePaneInLayout(layout, "b", "a", "center")).toEqual({
+      ...layout,
+      first: pane("b", "/repo/b"),
+      second: pane("a"),
+    });
+    expect(swapPanesInLayout(layout, "a", "b")).toEqual(movePaneInLayout(layout, "b", "a", "center"));
+  });
+
+  it("leaves the layout alone for a drop on itself or an unknown pane", () => {
+    expect(movePaneInLayout(stacked, "a", "a", "right")).toBe(stacked);
+    expect(movePaneInLayout(stacked, "a", "missing", "right")).toBe(stacked);
+    expect(movePaneInLayout(stacked, "missing", "a", "right")).toBe(stacked);
+  });
+
+  it("picks the middle or the nearest side from the pointer's spot in the pane", () => {
+    expect(paneDropZoneAt(0.5, 0.5)).toBe("center");
+    expect(paneDropZoneAt(0.9, 0.5)).toBe("right");
+    expect(paneDropZoneAt(0.1, 0.4)).toBe("left");
+    expect(paneDropZoneAt(0.5, 0.05)).toBe("top");
+    expect(paneDropZoneAt(0.6, 0.95)).toBe("bottom");
+  });
+
+  it("previews the half of the target the pane would take", () => {
+    const rect = { paneId: "a", top: 0, left: 50, width: 50, height: 100 };
+
+    expect(paneDropPreviewRect(rect, "right")).toEqual({ ...rect, left: 75, width: 25 });
+    expect(paneDropPreviewRect(rect, "bottom")).toEqual({ ...rect, top: 50, height: 50 });
+    expect(paneDropPreviewRect(rect, "center")).toEqual(rect);
   });
 });
